@@ -1,0 +1,19 @@
+# /etc/systemd/system/jarvis.service  (repo checked out at /opt/jarvis)
+[Unit]
+Description=jarvis agent stack
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/jarvis
+EnvironmentFile=/opt/jarvis/deploy/aws/region.env
+ExecStartPre=/opt/jarvis/deploy/aws/fetch-secrets.sh
+ExecStart=/usr/bin/docker compose --profile app --profile tunnel up -d --build --remove-orphans
+ExecStop=/usr/bin/docker compose --profile app --profile tunnel down
+TimeoutStartSec=600
+
+[Install]
+WantedBy=multi-user.target

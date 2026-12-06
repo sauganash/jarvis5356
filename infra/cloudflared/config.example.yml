@@ -1,0 +1,12 @@
+# Docker compose (--profile tunnel). Copy to config.yml (gitignored); set tunnel + hostname.
+# Paths are INSIDE the container: compose mounts secrets/cloudflared_credentials.json here.
+# For a native run on the host use config.local.example.yml instead.
+tunnel: <TUNNEL_ID>
+credentials-file: /etc/cloudflared/credentials.json
+
+ingress:
+  # Only the two hook paths are exposed. Everything else (healthz, docs, ...) -> 404.
+  - hostname: hooks.example.com
+    path: ^/hooks/(gmail|gcal)$
+    service: http://webhook:8080
+  - service: http_status:404

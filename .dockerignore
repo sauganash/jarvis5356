@@ -1,0 +1,11 @@
+.venv
+.git
+.env
+secrets
+tests
+infra
+deploy
+*.png
+**/__pycache__
+.pytest_cache
+.ruff_cache

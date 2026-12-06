@@ -1,0 +1,108 @@
+"""Non-secret runtime configuration, read from JARVIS_* environment variables (or .env).
+
+Secrets never live here: they are read from files via ``jarvis.secretstore``.
+"""
+
+from __future__ import annotations
+
+import re
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}$")
+_TOPIC_RE = re.compile(r"^projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/topics/[A-Za-z][\w.~+%-]{2,254}$")
+_SUB_RE = re.compile(
+    r"^projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/subscriptions/[A-Za-z][\w.~+%-]{2,254}$"
+)
+
+
+class ConfigError(RuntimeError):
+    """A required setting is missing or invalid."""
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="JARVIS_", env_file=".env", extra="ignore")
+
+    env: Literal["local", "aws"] = "local"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    secrets_dir: Path = Path("./secrets")
+
+    # --- Postgres ---------------------------------------------------------
+    pg_host: str = "127.0.0.1"
+    pg_port: int = Field(5432, ge=1, le=65535)
+    pg_db: str = Field("jarvis", pattern=r"^[a-z_][a-z0-9_]{0,62}$")
+
+    # --- RabbitMQ ---------------------------------------------------------
+    rabbit_host: str = "127.0.0.1"
+    rabbit_port: int = Field(5672, ge=1, le=65535)
+    rabbit_mgmt_port: int = Field(15672, ge=1, le=65535)
+    rabbit_vhost: str = Field("jarvis", pattern=r"^[A-Za-z0-9_.-]{1,64}$")
+    stream_max_age: str = Field("7D", pattern=r"^\d{1,4}[smhDMY]$")
+    stream_max_bytes: int = Field(1_000_000_000, ge=10_000_000)
+
+    # --- Google -----------------------------------------------------------
+    google_account: str | None = None  # the mailbox this agent serves (L3 data)
+    gcal_calendar_id: str = Field("primary", max_length=256)
+    gmail_pubsub_topic: str | None = None  # projects/<p>/topics/<t>
+    pubsub_subscription: str | None = None  # projects/<p>/subscriptions/<s>
+    pubsub_push_audience: str | None = None
+    pubsub_push_sa_email: str | None = None
+    gmail_max_body_chars: int = Field(32_768, ge=1_024, le=1_000_000)
+
+    # --- Webhook ----------------------------------------------------------
+    public_base_url: str | None = None  # e.g. https://hooks.example.com
+    webhook_host: str = "127.0.0.1"
+    webhook_port: int = Field(8080, ge=1, le=65535)
+    webhook_max_body: int = Field(65_536, ge=1_024, le=1_048_576)
+    webhook_rate_per_sec: float = Field(20.0, gt=0, le=1_000)
+    webhook_rate_burst: int = Field(50, ge=1, le=10_000)
+
+    # --- Workers ----------------------------------------------------------
+    consumer_max_attempts: int = Field(5, ge=1, le=20)
+    reconcile_minutes: int = Field(60, ge=5, le=1_440)
+
+    @field_validator("google_account", "pubsub_push_sa_email")
+    @classmethod
+    def _email(cls, v: str | None) -> str | None:
+        if v is not None and not _EMAIL_RE.fullmatch(v):
+            raise ValueError("not a valid email address")
+        return v.lower() if v else v
+
+    @field_validator("gmail_pubsub_topic")
+    @classmethod
+    def _topic(cls, v: str | None) -> str | None:
+        if v is not None and not _TOPIC_RE.fullmatch(v):
+            raise ValueError("expected projects/<project>/topics/<topic>")
+        return v
+
+    @field_validator("pubsub_subscription")
+    @classmethod
+    def _sub(cls, v: str | None) -> str | None:
+        if v is not None and not _SUB_RE.fullmatch(v):
+            raise ValueError("expected projects/<project>/subscriptions/<name>")
+        return v
+
+    @field_validator("public_base_url")
+    @classmethod
+    def _https(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        if not re.fullmatch(r"https://[A-Za-z0-9.-]{1,253}(:\d{1,5})?", v.rstrip("/")):
+            raise ValueError("public_base_url must be https://<host> with no path")
+        return v.rstrip("/")
+
+    def need(self, name: str) -> str:
+        """Return a required optional setting or fail with a clear message."""
+        value = getattr(self, name)
+        if value in (None, ""):
+            raise ConfigError(f"JARVIS_{name.upper()} is not set")
+        return str(value)
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()

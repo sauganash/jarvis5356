@@ -1,0 +1,12 @@
+# Native run on the host:  cloudflared tunnel --config infra/cloudflared/config.local.yml run
+# Copy to config.local.yml (gitignored); set tunnel, hostname, and the ABSOLUTE path to
+# <repo>/secrets/cloudflared_credentials.json (cloudflared does not expand ~ or $HOME here).
+tunnel: <TUNNEL_ID>
+credentials-file: /ABSOLUTE/PATH/TO/jarvis/secrets/cloudflared_credentials.json
+
+ingress:
+  # Only the two hook paths are exposed. Everything else (healthz, docs, ...) -> 404.
+  - hostname: hooks.example.com
+    path: ^/hooks/(gmail|gcal)$
+    service: http://127.0.0.1:8080
+  - service: http_status:404

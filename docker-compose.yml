@@ -1,0 +1,126 @@
+# Same file runs locally and on EC2.
+#   local, infra only:   docker compose up -d                       (run jarvis natively with uv)
+#   full stack:          docker compose --profile app up -d --build
+#   with tunnel:         docker compose --profile app --profile tunnel up -d
+#   one-off admin tasks: docker compose run --rm ops jarvis db upgrade
+#
+# Secret files come from JARVIS_INFRA_SECRETS_DIR / JARVIS_APP_SECRETS_DIR (default ./secrets).
+# On EC2 they are tmpfs dirs filled from AWS Secrets Manager (deploy/aws/fetch-secrets.sh).
+name: jarvis
+
+x-app: &app
+  build: .
+  image: jarvis-app:local
+  env_file: .env
+  environment:
+    JARVIS_SECRETS_DIR: /run/secrets
+    JARVIS_PG_HOST: postgres
+    JARVIS_RABBIT_HOST: rabbitmq
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  depends_on:
+    postgres: {condition: service_healthy}
+    rabbitmq: {condition: service_healthy}
+  logging: &logging
+    driver: json-file
+    options: {max-size: "10m", max-file: "5"}
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.0-pg16
+    environment:
+      POSTGRES_DB: jarvis
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_superuser_password
+    secrets: [pg_superuser_password, pg_owner_password_init, pg_app_password_init]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    ports: ["127.0.0.1:5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d jarvis"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+    logging: *logging
+
+  rabbitmq:
+    image: rabbitmq:4.1-management
+    hostname: jarvis-rabbit  # data dir is keyed by node name; keep it stable
+    volumes:
+      - rabbitdata:/var/lib/rabbitmq
+      - ./infra/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/10-jarvis.conf:ro
+      - ${JARVIS_INFRA_SECRETS_DIR:-./secrets}/rabbitmq_admin.conf:/etc/rabbitmq/conf.d/20-admin.conf:ro
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"  # management UI/API: localhost only, never tunnelled
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 10s
+      retries: 20
+    restart: unless-stopped
+    logging: *logging
+
+  webhook:
+    <<: *app
+    profiles: [app]
+    command: ["jarvis", "webhook", "--host", "0.0.0.0"]
+    secrets: [rabbit_webhook_password, gcal_channel_hmac_key]
+    expose: ["8080"]  # reachable only on the compose network (by cloudflared)
+
+  worker:
+    <<: *app
+    profiles: [app]
+    command: ["jarvis", "worker", "all"]
+    secrets: [pg_app_password, rabbit_worker_password, google_oauth_client.json, google_refresh_token]
+
+  scheduler:
+    <<: *app
+    profiles: [app]
+    command: ["jarvis", "scheduler"]
+    secrets: [pg_app_password, rabbit_scheduler_password, google_oauth_client.json,
+              google_refresh_token, gcal_channel_hmac_key]
+
+  ops:  # one-off admin commands: migrations, mq init, status
+    <<: *app
+    profiles: [ops]
+    restart: "no"
+    command: ["jarvis", "status"]
+    secrets: [pg_owner_password, pg_app_password, rabbit_admin_password, rabbit_webhook_password,
+              rabbit_scheduler_password, rabbit_worker_password, rabbit_agent_password]
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest  # TODO pin to a version/digest before deploying
+    profiles: [tunnel]
+    command: ["tunnel", "--no-autoupdate", "--config", "/etc/cloudflared/config.yml", "run"]
+    volumes:
+      - ./infra/cloudflared/config.yml:/etc/cloudflared/config.yml:ro
+      - ${JARVIS_INFRA_SECRETS_DIR:-./secrets}/cloudflared_credentials.json:/etc/cloudflared/credentials.json:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  pgdata:
+  rabbitdata:
+
+secrets:
+  # infra copies (owned by the postgres uid on EC2)
+  pg_superuser_password: {file: "${JARVIS_INFRA_SECRETS_DIR:-./secrets}/pg_superuser_password"}
+  pg_owner_password_init: {file: "${JARVIS_INFRA_SECRETS_DIR:-./secrets}/pg_owner_password"}
+  pg_app_password_init: {file: "${JARVIS_INFRA_SECRETS_DIR:-./secrets}/pg_app_password"}
+  # app copies (owned by the app uid 10001 on EC2)
+  pg_owner_password: {file: "${JARVIS_APP_SECRETS_DIR:-./secrets}/pg_owner_password"}
+  pg_app_password: {file: "${JARVIS_APP_SECRETS_DIR:-./secrets}/pg_app_password"}
+  rabbit_admin_password: {file: "${JARVIS_APP_SECRETS_DIR:-./secrets}/rabbit_admin_password"}
+  rabbit_webhook_password: {file: "${JARVIS_APP_SECRETS_DIR:-./secrets}/rabbit_webhook_password"}
+  rabbit_scheduler_password: {file: "${JARVIS_APP_SECRETS_DIR:-./secrets}/rabbit_scheduler_password"}
+  rabbit_worker_password: {file: "${JARVIS_APP_SECRETS_DIR:-./secrets}/rabbit_worker_password"}
+  rabbit_agent_password: {file: "${JARVIS_APP_SECRETS_DIR:-./secrets}/rabbit_agent_password"}
+  gcal_channel_hmac_key: {file: "${JARVIS_APP_SECRETS_DIR:-./secrets}/gcal_channel_hmac_key"}
+  google_oauth_client.json: {file: "${JARVIS_APP_SECRETS_DIR:-./secrets}/google_oauth_client.json"}
+  google_refresh_token: {file: "${JARVIS_APP_SECRETS_DIR:-./secrets}/google_refresh_token"}
