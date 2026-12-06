@@ -1,0 +1,25 @@
+src/jarvis/memory/llm.py
+  s_5841141f90cc81::t_d94a27acef8b79 67-72,83-85
+src/jarvis/memory/pipeline.py
+  s_5841141f90cc81::t_3d46b7b32cea0a 134-141,144,299,301,333-348,357,378,380,399
+src/jarvis/memory/merge.py
+  s_5841141f90cc81::t_3d46b7b32cea0a 13,116-153,198-200
+tests/test_memory.py
+  s_5841141f90cc81::t_1294f87ded0092 266-318
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "adb61b05718af586056971fb8d00f5334dc5a863",
+  "prompts": {},
+  "sessions": {
+    "s_5841141f90cc81": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6a18df47-cb08-45a3-9a15-d6cbf19ebce8",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Tao Zou <tao.zou@zoom.us>"
+    }
+  }
+}
