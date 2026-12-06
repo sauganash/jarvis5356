@@ -14,8 +14,9 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import Engine
 from sqlalchemy.engine import Connection
 
@@ -25,7 +26,7 @@ from jarvis.state import load_offset, record_failure, save_offset
 
 log = logging.getLogger(__name__)
 
-Handler = Callable[[Connection, Signal], None]
+Handler = Callable[[Connection, Any], None]  # (conn, validated message)
 AfterCommit = Callable[[], Awaitable[None]]
 
 
@@ -38,6 +39,7 @@ def process_one(
     body: bytes,
     handler: Handler,
     max_attempts: int,
+    message_model: type[BaseModel] = Signal,
     sleep: Callable[[float], None] = time.sleep,
 ) -> bool:
     """Run ``handler`` exactly-once-per-offset. Returns True on success, False if parked."""
@@ -47,7 +49,7 @@ def process_one(
         return True  # already committed (redelivery after restart)
 
     try:
-        signal = Signal.model_validate_json(body)
+        signal = message_model.model_validate_json(body)
     except ValidationError:
         log.warning("invalid signal parked", extra={"stream": stream, "offset": offset})
         with eng.begin() as conn:
@@ -79,7 +81,7 @@ def process_one(
                     "offset": offset,
                     "attempt": attempt,
                     "error_type": error_type,
-                    "delivery_id": signal.delivery_id,
+                    "delivery_id": getattr(signal, "delivery_id", None),
                 },
             )
             if attempt < max_attempts:
@@ -109,6 +111,7 @@ async def run_stream_consumer(
     handler: Handler,
     max_attempts: int,
     after_commit: AfterCommit | None = None,
+    message_model: type[BaseModel] = Signal,
 ) -> None:
     with eng.begin() as conn:
         last = load_offset(conn, consumer, stream)
@@ -137,6 +140,7 @@ async def run_stream_consumer(
                     body=message.body,
                     handler=handler,
                     max_attempts=max_attempts,
+                    message_model=message_model,
                 )
                 await message.ack()
                 if after_commit is not None:

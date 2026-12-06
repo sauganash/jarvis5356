@@ -37,6 +37,10 @@ def event_payload(ev: dict[str, Any]) -> dict[str, Any]:
         "organizer_self": bool((ev.get("organizer") or {}).get("self")),
         "attendee_count": len(ev.get("attendees") or []),
         "event_type": ev.get("eventType"),
+        # set on events Jarvis created (milestone 4), so it never reacts to its own writes
+        "jarvis_action": ((ev.get("extendedProperties") or {}).get("private") or {}).get(
+            "jarvis_action"
+        ),
     }
 
 

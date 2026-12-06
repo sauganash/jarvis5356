@@ -151,6 +151,66 @@ memory_candidates = Table(
     Index("ix_candidates_open", "state", "id", postgresql_where=text("resolved_at IS NULL")),
 )
 
+# Hot path (milestone 4). One run per raw event; an action is something Jarvis does or
+# proposes. Action params and reasoning are user content (L4): stored, never logged.
+AGENT_RUN_STATUSES = ("skipped", "gated_out", "decided", "error", "own_event")
+ACTION_STATUSES = (
+    "proposed",  # waiting for the user
+    "approved",  # by a confirmed rule or the user; waiting to execute
+    "executing",
+    "done",
+    "rejected",  # by the user
+    "skipped",  # policy dropped it (duplicate, invalid, in the past)
+    "expired",  # proposal outlived its event
+    "failed",
+    "removed",  # the user deleted the calendar event Jarvis created
+)
+ACTION_KINDS = ("calendar.add_event",)
+
+agent_runs = Table(
+    "agent_runs",
+    metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("raw_event_id", BigInteger, nullable=False, unique=True),
+    Column("status", Text, nullable=False),
+    Column("reason", Text),  # short code, e.g. too_old, not_relevant
+    Column("gate_score", Float),
+    Column("memory_ids", ARRAY(BigInteger), nullable=False, server_default=text("'{}'")),
+    Column("summary", Text),  # Claude's short reasoning (L4)
+    Column("usage", JSONB),
+    Column("created_at", TS, nullable=False, server_default=func.now()),
+    CheckConstraint(f"status IN {AGENT_RUN_STATUSES}", name="ck_agent_runs_status"),
+)
+
+agent_actions = Table(
+    "agent_actions",
+    metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("run_id", BigInteger, nullable=False),
+    Column("raw_event_id", BigInteger, nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("params", JSONB, nullable=False),
+    Column("status", Text, nullable=False),
+    Column("policy_notes", ARRAY(Text), nullable=False, server_default=text("'{}'")),
+    Column("rule_memory_id", BigInteger),
+    Column("memory_ids", ARRAY(BigInteger), nullable=False, server_default=text("'{}'")),
+    Column("confidence", Float, nullable=False),
+    Column("reasoning", Text),
+    Column("starts_at", TS),
+    Column("external_id", Text),  # calendar event id once created
+    Column("attempts", Integer, nullable=False, server_default="0"),
+    Column("error_type", Text),
+    Column("created_at", TS, nullable=False, server_default=func.now()),
+    Column("updated_at", TS, nullable=False, server_default=func.now()),
+    Column("decided_at", TS),
+    Column("executed_at", TS),
+    CheckConstraint(f"status IN {ACTION_STATUSES}", name="ck_agent_actions_status"),
+    CheckConstraint(
+        f"kind IN ({', '.join(repr(k) for k in ACTION_KINDS)})", name="ck_agent_actions_kind"
+    ),
+    Index("ix_agent_actions_status", "status", "id"),
+)
+
 sync_state = Table(
     "sync_state",
     metadata,

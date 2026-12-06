@@ -89,6 +89,19 @@ services:
       JARVIS_EMBED_CACHE_DIR: /app/models
     volumes: ["models:/app/models"]  # embedding model, downloaded once
 
+  agent:  # hot path: reacts to new events (milestone 4)
+    <<: *app
+    profiles: [app]
+    command: ["jarvis", "agent", "run"]
+    secrets: [pg_app_password, rabbit_agent_password, google_oauth_client.json,
+              google_refresh_token, anthropic_api_key]
+    environment:
+      JARVIS_SECRETS_DIR: /run/secrets
+      JARVIS_PG_HOST: postgres
+      JARVIS_RABBIT_HOST: rabbitmq
+      JARVIS_EMBED_CACHE_DIR: /app/models
+    volumes: ["models:/app/models"]
+
   ops:  # one-off admin commands: migrations, mq init, status
     <<: *app
     profiles: [ops]

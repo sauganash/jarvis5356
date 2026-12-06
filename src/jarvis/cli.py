@@ -25,6 +25,8 @@ sync_app = typer.Typer(no_args_is_help=True, help="Trigger syncs")
 failed_app = typer.Typer(no_args_is_help=True, help="Parked (failed) signals")
 backfill_app = typer.Typer(no_args_is_help=True, help="Import history for the cold path")
 memory_app = typer.Typer(no_args_is_help=True, help="Long-term memory (cold path)")
+agent_app = typer.Typer(no_args_is_help=True, help="Proactive agent (hot path)")
+actions_app = typer.Typer(no_args_is_help=True, help="What the agent did or proposes")
 for sub, name in [
     (secrets_app, "secrets"),
     (auth_app, "auth"),
@@ -35,6 +37,8 @@ for sub, name in [
     (failed_app, "failed"),
     (backfill_app, "backfill"),
     (memory_app, "memory"),
+    (agent_app, "agent"),
+    (actions_app, "actions"),
 ]:
     app.add_typer(sub, name=name)
 
@@ -647,6 +651,42 @@ def memory_search(
     console.print(t)
 
 
+@memory_app.command("add")
+def memory_add(
+    text: str,
+    mem_type: Annotated[str, typer.Option("--type", help="episodic|semantic|goal|procedural")] = (
+        "procedural"
+    ),
+) -> None:
+    """Write a memory yourself, e.g. a standing rule the agent may act on without asking:
+    jarvis memory add "Add open houses in Saratoga to my calendar"."""
+    from jarvis.db import MEMORY_TYPES, engine, memories
+    from jarvis.memory import store as mstore
+    from jarvis.memory.embed import get_embedder
+
+    if mem_type not in MEMORY_TYPES:
+        raise typer.BadParameter(f"--type must be one of {', '.join(MEMORY_TYPES)}")
+    text = " ".join(text.split())
+    if not 3 <= len(text) <= 600:
+        raise typer.BadParameter("text must be 3-600 characters")
+    emb = get_embedder().passages([text])[0]
+    with engine("app").begin() as conn:
+        mid = mstore.insert_memory(
+            conn,
+            mem_type=mem_type,
+            text=text,
+            about="user",
+            confidence=1.0,
+            embedding=emb,
+            source_event_ids=[],
+            evidence_at=None,
+            attrs={"origin": "user"},
+            status="active",  # written by the user: confirmed by definition
+        )
+        conn.execute(memories.update().where(memories.c.id == mid).values(user_edited=True))
+    console.print(f"[green]added[/green] #{mid} ({mem_type}, active)")
+
+
 @memory_app.command("edit")
 def memory_edit(memory_id: int, text: str) -> None:
     """Replace a memory's text (marks it confirmed by you; merges never overwrite it)."""
@@ -714,6 +754,169 @@ def memory_reset(
         f"candidates, canceled {rep.canceled_batches} open batch(es), "
         f"{rep.events} events ready for `jarvis memory extract`"
     )
+
+
+# --------------------------------------------------------------------------- agent
+@agent_app.command("run")
+def agent_run() -> None:
+    """Consume newly ingested events and act on them (the hot path service)."""
+    from jarvis.agent.service import run_agent
+
+    asyncio.run(run_agent())
+
+
+@agent_app.command("try")
+def agent_try(
+    raw_event_id: int,
+    save: Annotated[
+        bool, typer.Option(help="Store the run and its actions (approved ones then execute)")
+    ] = False,
+) -> None:
+    """Run the hot path on one stored email, ignoring its age and the local filter.
+    Calls Claude once (about a cent). Without --save nothing is stored or executed."""
+    from jarvis.agent.service import try_event
+    from jarvis.db import engine
+
+    o = try_event(engine("app"), raw_event_id, dry_run=not save)
+    gate = f"{o.gate_score:.3f}" if o.gate_score is not None else "-"
+    console.print(
+        f"status {o.status}; filter score {gate} (threshold "
+        f"{get_settings().agent_gate_similarity}); {o.actions} action(s), "
+        f"{o.approved} auto-approved\n{o.reason or ''}"
+    )
+    if o.summary:
+        console.print(f"why: {o.summary}")
+    if o.usage:
+        console.print(f"tokens: {o.usage['input_tokens']:,} in, {o.usage['output_tokens']:,} out")
+    if save and o.approved:
+        console.print(
+            "approved actions run when `jarvis agent run` is up, or now via "
+            "`jarvis actions execute`"
+        )
+
+
+@agent_app.command("runs")
+def agent_runs_cmd(limit: int = 20) -> None:
+    """Recent agent runs (scores and outcomes; no content)."""
+    from sqlalchemy import select
+
+    from jarvis.db import agent_runs, engine
+
+    t = Table("id", "raw event", "status", "reason", "filter score", "when")
+    with engine("app").connect() as conn:
+        for r in conn.execute(select(agent_runs).order_by(agent_runs.c.id.desc()).limit(limit)):
+            t.add_row(
+                str(r.id),
+                str(r.raw_event_id),
+                r.status,
+                r.reason or "",
+                f"{r.gate_score:.3f}" if r.gate_score is not None else "",
+                r.created_at.strftime("%Y-%m-%d %H:%M"),
+            )
+    console.print(t)
+
+
+def _embed_passage():  # type: ignore[no-untyped-def]
+    from jarvis.memory.embed import get_embedder
+
+    emb = get_embedder()
+    return lambda text: emb.passages([text])[0]
+
+
+@actions_app.command("ls")
+def actions_ls(
+    status: Annotated[str | None, typer.Option(help="e.g. proposed, done")] = None,
+    limit: int = 30,
+) -> None:
+    """Actions, newest first."""
+    from sqlalchemy import select
+
+    from jarvis.db import agent_actions, engine
+
+    t = Table("id", "status", "when", "title", "conf", "notes")
+    q = select(agent_actions).order_by(agent_actions.c.id.desc()).limit(limit)
+    if status:
+        q = q.where(agent_actions.c.status == status)
+    with engine("app").connect() as conn:
+        for r in conn.execute(q):
+            t.add_row(
+                str(r.id),
+                r.status,
+                str(r.params.get("start", ""))[:16].replace("T", " "),
+                _short(str(r.params.get("title", "")), 60),
+                f"{r.confidence:.2f}",
+                ", ".join(r.policy_notes),
+            )
+    console.print(t)
+
+
+@actions_app.command("show")
+def actions_show(action_id: int) -> None:
+    from sqlalchemy import select
+
+    from jarvis.db import agent_actions, engine
+
+    with engine("app").connect() as conn:
+        r = conn.execute(select(agent_actions).where(agent_actions.c.id == action_id)).one_or_none()
+    if r is None:
+        raise typer.BadParameter("no such action")
+    p = r.params
+    console.print(
+        f"#{r.id} [bold]{r.status}[/bold] ({', '.join(r.policy_notes)})\n"
+        f"title:     {p.get('title')}\nstart:     {p.get('start')}\nend:       {p.get('end')}\n"
+        f"location:  {p.get('location') or '-'}\nnotes:     {p.get('notes') or '-'}\n"
+        f"reminders: {p.get('reminders')} min before\nconfidence {r.confidence:.2f}; rule "
+        f"{r.rule_memory_id or '-'}; memories {list(r.memory_ids)}; from raw event "
+        f"{r.raw_event_id}\nwhy:       {r.reasoning or '-'}"
+    )
+
+
+@actions_app.command("approve")
+def actions_approve(action_id: int) -> None:
+    """Approve a proposed action and add it to the calendar now."""
+    from jarvis.agent import actions as acts
+    from jarvis.db import engine
+    from jarvis.google import calendar_service, load_credentials
+
+    eng = engine("app")
+    with eng.begin() as conn:
+        if not acts.approve(conn, action_id, _embed_passage()):
+            raise typer.BadParameter("no proposed action with that id")
+    status = acts.execute_one(
+        eng, action_id, calendar_service(load_credentials()), get_settings().gcal_calendar_id
+    )
+    console.print(f"[green]approved[/green] #{action_id}: {status}")
+
+
+@actions_app.command("reject")
+def actions_reject(
+    action_id: int,
+    reason: Annotated[str | None, typer.Option(help="Why; remembered for next time")] = None,
+) -> None:
+    """Reject a proposed action (remembered, so similar ones are less likely)."""
+    from jarvis.agent import actions as acts
+    from jarvis.db import engine
+
+    if reason is not None and len(reason) > 300:
+        raise typer.BadParameter("reason: at most 300 characters")
+    with engine("app").begin() as conn:
+        if not acts.reject(conn, action_id, _embed_passage(), reason):
+            raise typer.BadParameter("no proposed action with that id")
+    console.print(f"[yellow]rejected[/yellow] #{action_id}")
+
+
+@actions_app.command("execute")
+def actions_execute() -> None:
+    """Execute approved actions now (the agent also does this after each event)."""
+    from jarvis.agent import actions as acts
+    from jarvis.db import engine
+    from jarvis.google import calendar_service, load_credentials
+
+    creds = load_credentials()
+    n = acts.execute_approved(
+        engine("app"), lambda: calendar_service(creds), get_settings().gcal_calendar_id
+    )
+    console.print(f"executed {n}")
 
 
 if __name__ == "__main__":

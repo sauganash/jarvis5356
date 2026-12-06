@@ -87,6 +87,40 @@ class Settings(BaseSettings):
     cold_path_hour_utc: int = Field(10, ge=0, le=23)  # 10:00 UTC = 02:00/03:00 Pacific
     candidate_retention_days: int = Field(30, ge=1, le=365)
 
+    # --- Agent / hot path (milestone 4) -------------------------------------
+    user_timezone: str = Field("America/Los_Angeles", max_length=64)
+    agent_gate_similarity: float = Field(0.60, ge=0, le=1)  # free local pre-filter
+    agent_max_age_hours: int = Field(72, ge=1, le=24 * 30)  # older events never trigger actions
+    agent_auto_min_confidence: float = Field(0.8, ge=0, le=1)
+    agent_max_auto_per_day: int = Field(5, ge=0, le=100)
+    agent_reminder_minutes: str = Field("1440,60", max_length=100)  # default reminders
+
+    @field_validator("user_timezone")
+    @classmethod
+    def _tz(cls, v: str) -> str:
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        try:
+            ZoneInfo(v)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError("unknown IANA time zone, e.g. America/Los_Angeles") from None
+        return v
+
+    @field_validator("agent_reminder_minutes")
+    @classmethod
+    def _reminders(cls, v: str) -> str:
+        try:
+            mins = [int(x) for x in v.split(",") if x.strip()]
+        except ValueError:
+            raise ValueError("comma-separated minutes, e.g. 1440,60") from None
+        if len(mins) > 5 or any(m < 0 or m > 40_320 for m in mins):
+            raise ValueError("at most 5 reminders, each 0-40320 minutes")
+        return ",".join(str(m) for m in mins)
+
+    @property
+    def reminder_minutes(self) -> list[int]:
+        return [int(x) for x in self.agent_reminder_minutes.split(",") if x]
+
     @field_validator("google_account", "pubsub_push_sa_email")
     @classmethod
     def _email(cls, v: str | None) -> str | None:

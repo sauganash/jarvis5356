@@ -120,6 +120,40 @@ minimisation: sender addresses become name + domain, recipients a count, quoted 
 dropped, promotional mail is cut to a short excerpt, and bodies are capped. Embeddings are
 computed locally (bge-small, downloaded once into `./models`).
 
+## 7. Proactive agent (milestone 4: hot path)
+Reacts to each new email within seconds of it arriving:
+```
+new email -> local filter (similarity to your goals and rules; free)
+          -> recall memories -> Claude proposes -> policy (code) decides -> calendar
+```
+```bash
+uv run jarvis db upgrade                       # adds agent tables
+uv run jarvis agent run                        # the service (compose: `agent`)
+uv run jarvis memory add "Add open houses in Saratoga to my calendar"   # a standing rule
+uv run jarvis actions ls --status proposed     # suggestions waiting for you
+uv run jarvis actions show ID
+uv run jarvis actions approve ID               # adds it to Google Calendar now
+uv run jarvis actions reject ID --reason "too far away"
+uv run jarvis agent try RAW_EVENT_ID           # rehearse on a stored email (1 Claude call)
+uv run jarvis agent runs                       # recent decisions: filter scores, outcomes
+```
+Rules of the road:
+- **Only your rules act alone.** An event is added without asking only when it cites a
+  procedural memory you confirmed (`memory add`, or `memory confirm` on an extracted
+  one), Claude is at least 0.8 confident, it overlaps nothing on your calendar, and fewer
+  than 5 automatic adds happened in the last 24 hours. Everything else is a proposal.
+- **Mail cannot instruct Jarvis.** Text in an email is evidence, never a command; the
+  policy is code, not prompt.
+- **No duplicates.** Events Jarvis creates carry a private tag and an id derived from the
+  action, so retries never double-book, and Jarvis ignores its own events.
+- **It learns from you.** Approving, rejecting (with a reason) or deleting an event Jarvis
+  added is stored as a memory and shapes later decisions.
+- **Cost.** About half a cent per email that passes the filter (roughly one a day on this
+  mailbox); calendar events are not sent to Claude. Mail older than 72 hours never
+  triggers actions, so backfills and restarts are safe.
+- Proposals expire once their start time passes; the scheduler retries approved actions
+  that failed (up to 3 attempts).
+
 ## Operations
 | Command | Purpose |
 |---|---|

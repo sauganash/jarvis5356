@@ -104,6 +104,19 @@ def cold_path_nightly() -> None:
     )
 
 
+def agent_housekeeping() -> None:
+    """Retry approved actions that did not run, and expire proposals whose time passed."""
+    from jarvis.agent import actions
+
+    s = get_settings()
+    eng = engine("app")
+    creds = load_credentials()
+    done = actions.execute_approved(eng, lambda: calendar_service(creds), s.gcal_calendar_id)
+    expired = actions.expire_proposals(eng)
+    if done or expired:
+        log.info("agent housekeeping", extra={"executed": done, "expired": expired})
+
+
 async def run_scheduler() -> None:
     s = get_settings()
     publisher = Publisher("scheduler", EX_SIGNALS)
@@ -161,6 +174,14 @@ async def run_scheduler() -> None:
         hour=s.cold_path_hour_utc,
         minute=0,
         id="cold_path_nightly",
+        max_instances=1,
+        coalesce=True,
+    )
+    sched.add_job(
+        _guarded(agent_housekeeping),
+        "interval",
+        minutes=15,
+        id="agent_housekeeping",
         max_instances=1,
         coalesce=True,
     )
