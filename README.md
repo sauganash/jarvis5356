@@ -92,19 +92,28 @@ uv run jarvis memory extract                  # asks before submitting (billed)
 uv run jarvis memory run                      # after the batch ends: apply + merge
 uv run jarvis memory batches                  # status and real token usage per batch
 ```
+Set `JARVIS_USER_NAMES` in `.env` to the names you go by (for example
+`JARVIS_USER_NAMES=Pat Doe, Pat`), so Claude knows which people in your mail are you.
+Names only: they are sent with each extraction request; email addresses never are.
+
 The scheduler runs `memory run` every 15 minutes. Nightly extraction of new events only
 runs with `JARVIS_COLD_PATH_AUTO=true`, capped by `JARVIS_EXTRACT_MAX_REQUESTS_PER_RUN`.
 
 How memories are kept:
 - **Merge:** a candidate at least 0.92 similar to an existing memory reinforces it (more
-  evidence, fresher date). Between 0.80 and 0.92, Claude decides: duplicate, update (the
+  evidence, fresher date). Between 0.72 and 0.92, Claude decides: duplicate, update (the
   old version is kept as superseded) or distinct. Below that, it becomes a new memory.
+- **What is kept:** one short fact per memory; anything below confidence 0.5
+  (`JARVIS_MEMORY_MIN_CONFIDENCE`) is dropped. Money is kept only as "has an account or
+  policy with provider X": no amounts, balances, card products or holdings. No street
+  addresses of your home or other private people.
 - **Decay:** retrieval ranks by similarity x `2^(-days since last confirmed / 180)`.
 - **Rules need you:** procedural memories (standing rules that may later trigger actions)
   start as `pending`. Review them with `memory ls --status pending` and approve with
   `memory confirm ID`.
 - **You stay in control:** `memory ls / show / search / edit / confirm / forget`. `forget`
-  deletes permanently, including older versions and staged copies.
+  deletes permanently, including older versions and staged copies. `memory reset` deletes
+  every memory and marks all events for re-extraction (after a prompt change, say).
 
 What leaves the machine: email and event text goes to Anthropic for extraction, after
 minimisation: sender addresses become name + domain, recipients a count, quoted replies are

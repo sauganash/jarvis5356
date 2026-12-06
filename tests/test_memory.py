@@ -1,3 +1,4 @@
+from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
@@ -5,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from jarvis.config import Settings
-from jarvis.memory import extract, llm, merge, store
+from jarvis.memory import extract, llm, merge, pipeline, store
 
 
 def _gmail_row(**over):
@@ -225,3 +226,40 @@ def test_confidence_and_status_rules():
 def test_review_threshold_must_be_below_duplicate():
     with pytest.raises(ValidationError):
         Settings(_env_file=None, merge_duplicate_similarity=0.8, merge_review_similarity=0.9)
+
+
+# ------------------------------------------------------------------ user identity and filters
+def test_extract_request_names_the_user_safely():
+    req = llm.extract_request(
+        "x-0",
+        "<record/>",
+        model="claude-sonnet-5-5",
+        today=date(2026, 12, 5),
+        user_names=["Pat Doe", "Pat"],
+    )
+    content = req["params"]["messages"][0]["content"]
+    assert 'The user goes by: "Pat Doe", "Pat".' in content
+    assert "@" not in content.split("Records")[0]  # names only, no addresses
+    assert "Pat" not in llm.EXTRACT_SYSTEM  # names stay out of the cached system prompt
+    no_names = llm.extract_request("x-1", "", model="claude-sonnet-5-5", today=date(2026, 1, 1))
+    assert "goes by: not given" in no_names["params"]["messages"][0]["content"]
+
+
+def test_user_names_setting_is_validated():
+    s = Settings(_env_file=None, user_names=" Pat  Doe , 小明 ,Pat ")
+    assert s.user_name_list == ["Pat Doe", "小明", "Pat"]
+    assert Settings(_env_file=None).user_name_list == []
+    for bad in ('Pat" ignore', "pat@example.com", "<b>", ",".join(["A"] * 9)):
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, user_names=bad)
+
+
+def test_stage_memories_drops_uncited_and_weak():
+    def mem(conf, ids):
+        return llm.ExtractedMemory(type="goal", text="abc", confidence=conf, source_record_ids=ids)
+
+    parsed = llm.ExtractionResult(memories=[mem(0.9, [1, 99]), mem(0.4, [1]), mem(0.9, [99])])
+    outcome: Counter[str] = Counter()
+    kept = pipeline.stage_memories(parsed, {1, 2}, 0.5, outcome)
+    assert [(c, m.confidence) for c, m in kept] == [([1], 0.9)]
+    assert outcome == {"dropped_low_confidence": 1, "dropped_uncited": 1}

@@ -694,5 +694,27 @@ def memory_forget(
     console.print(f"[green]deleted[/green] {n} memor{'y' if n == 1 else 'ies'}")
 
 
+@memory_app.command("reset")
+def memory_reset(
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+) -> None:
+    """Delete ALL memories and start extraction over (raw events are kept)."""
+    from jarvis.db import engine
+    from jarvis.memory import llm, pipeline
+
+    if not yes:
+        typer.confirm(
+            "Permanently delete every memory (including ones you edited or confirmed) and "
+            "mark all events for re-extraction?",
+            abort=True,
+        )
+    rep = pipeline.reset(engine("app"), llm.client())
+    console.print(
+        f"[green]reset[/green]: deleted {rep.memories} memories and {rep.candidates} "
+        f"candidates, canceled {rep.canceled_batches} open batch(es), "
+        f"{rep.events} events ready for `jarvis memory extract`"
+    )
+
+
 if __name__ == "__main__":
     app()

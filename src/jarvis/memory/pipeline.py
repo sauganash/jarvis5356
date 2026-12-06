@@ -14,11 +14,19 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
+import anthropic
 from sqlalchemy import delete, select, update
 from sqlalchemy.engine import Engine
 
 from jarvis.config import Settings
-from jarvis.db import advisory_xact_lock, llm_batches, memory_candidates, raw_events, utcnow
+from jarvis.db import (
+    advisory_xact_lock,
+    llm_batches,
+    memories,
+    memory_candidates,
+    raw_events,
+    utcnow,
+)
 from jarvis.memory import extract, llm, merge, store
 from jarvis.memory.embed import get_embedder
 
@@ -82,7 +90,13 @@ def submit_extraction(eng: Engine, s: Settings, client: Any, plan: Plan) -> int 
             raise RuntimeError("events changed while planning; run again")  # rolls back
         today = date.today()
         requests = [
-            llm.extract_request(cid, "\n".join(r.xml for r in c), model=s.llm_model, today=today)
+            llm.extract_request(
+                cid,
+                "\n".join(r.xml for r in c),
+                model=s.llm_model,
+                today=today,
+                user_names=s.user_name_list,
+            )
             for cid, c in zip(items, plan.chunks, strict=True)
         ]
         # Inside the transaction: if the API call fails, the claim rolls back.
@@ -159,7 +173,23 @@ def _add_usage(total: dict[str, int], msg: Any) -> None:
         total[k] = total.get(k, 0) + v
 
 
-def _apply_extract(eng: Engine, row: Any, results: list[Any]) -> None:
+def stage_memories(
+    parsed: llm.ExtractionResult, allowed: set[int], min_confidence: float, outcome: Counter[str]
+) -> list[tuple[list[int], llm.ExtractedMemory]]:
+    """Keep memories that cite records from their own request and are confident enough."""
+    kept: list[tuple[list[int], llm.ExtractedMemory]] = []
+    for m in parsed.memories:
+        cited = [i for i in m.source_record_ids if i in allowed]
+        if not cited:  # cites records that were not in this request
+            outcome["dropped_uncited"] += 1
+        elif m.confidence < min_confidence:
+            outcome["dropped_low_confidence"] += 1
+        else:
+            kept.append((cited, m))
+    return kept
+
+
+def _apply_extract(eng: Engine, row: Any, results: list[Any], min_confidence: float) -> None:
     items: dict[str, list[int]] = row.items
     usage: dict[str, int] = {}
     outcome: Counter[str] = Counter()
@@ -186,13 +216,7 @@ def _apply_extract(eng: Engine, row: Any, results: list[Any]) -> None:
             continue
         outcome["succeeded"] += 1
         done_ids += ids
-        allowed = set(ids)
-        for m in parsed.memories:
-            cited = [i for i in m.source_record_ids if i in allowed]
-            if cited:  # drop memories citing records that were not in this request
-                staged.append((cited, m))
-            else:
-                outcome["dropped_uncited"] += 1
+        staged += stage_memories(parsed, set(ids), min_confidence, outcome)
     missing = set(items) - {r.custom_id for r in results}
     for cid in missing:
         failed_ids += items[cid]
@@ -309,7 +333,7 @@ def _apply_adjudicate(eng: Engine, row: Any, results: list[Any]) -> None:
     log.info("adjudication batch applied", extra={"batch_id": row.id, **usage})
 
 
-def poll_batches(eng: Engine, client: Any) -> tuple[list[int], int]:
+def poll_batches(eng: Engine, client: Any, min_confidence: float) -> tuple[list[int], int]:
     with eng.connect() as conn:
         open_rows = list(
             conn.execute(
@@ -330,7 +354,7 @@ def poll_batches(eng: Engine, client: Any) -> tuple[list[int], int]:
             continue
         results = list(client.messages.batches.results(row.provider_batch_id))
         if row.kind == "extract":
-            _apply_extract(eng, row, results)
+            _apply_extract(eng, row, results, min_confidence)
         else:
             _apply_adjudicate(eng, row, results)
         applied.append(row.id)
@@ -351,11 +375,66 @@ def purge_candidates(eng: Engine, s: Settings) -> int:
 def step(eng: Engine, s: Settings, client: Any, *, submit_followups: bool = True) -> StepReport:
     """Poll and apply finished batches, merge new candidates, send ambiguous ones to Claude."""
     rep = StepReport()
-    rep.applied_batches, rep.still_running = poll_batches(eng, client)
+    rep.applied_batches, rep.still_running = poll_batches(eng, client, s.memory_min_confidence)
     rep.merge = merge.merge_new_candidates(
         eng, duplicate=s.merge_duplicate_similarity, review=s.merge_review_similarity
     )
     if submit_followups:
         rep.adjudication_batch = submit_adjudication(eng, s, client)
     rep.purged_candidates = purge_candidates(eng, s)
+    return rep
+
+
+# --------------------------------------------------------------------------- reset
+@dataclass
+class ResetReport:
+    canceled_batches: int = 0
+    memories: int = 0
+    candidates: int = 0
+    events: int = 0
+
+
+def reset(eng: Engine, client: Any) -> ResetReport:
+    """Delete every memory and candidate and mark all events unextracted, so the next
+    ``extract`` starts over. Open batches are canceled first so late results cannot land
+    on the fresh store. Batch rows stay as a usage record."""
+    rep = ResetReport()
+    with eng.begin() as conn:
+        advisory_xact_lock(conn, SUBMIT_LOCK)
+        advisory_xact_lock(conn, merge.LOCK)
+        open_rows = list(
+            conn.execute(
+                select(llm_batches.c.id, llm_batches.c.provider_batch_id)
+                .where(llm_batches.c.status == "submitted")
+                .with_for_update()
+            )
+        )
+        for r in open_rows:
+            if r.provider_batch_id:
+                try:
+                    if client.messages.batches.retrieve(r.provider_batch_id).processing_status != (
+                        "ended"
+                    ):
+                        client.messages.batches.cancel(r.provider_batch_id)
+                except anthropic.NotFoundError:
+                    pass  # expired or deleted at the provider: nothing left to cancel
+            rep.canceled_batches += 1
+        if open_rows:
+            conn.execute(
+                update(llm_batches)
+                .where(llm_batches.c.id.in_([r.id for r in open_rows]))
+                .values(status="canceled")
+            )
+        rep.candidates = conn.execute(delete(memory_candidates)).rowcount
+        rep.memories = conn.execute(delete(memories)).rowcount
+        rep.events = conn.execute(
+            update(raw_events)
+            .where(
+                (raw_events.c.extracted_at.is_not(None))
+                | (raw_events.c.extract_batch_id.is_not(None))
+                | (raw_events.c.extract_attempts > 0)
+            )
+            .values(extracted_at=None, extract_batch_id=None, extract_attempts=0)
+        ).rowcount
+    log.info("memory reset", extra=rep.__dict__)
     return rep

@@ -15,6 +15,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}$")
 _TOPIC_RE = re.compile(r"^projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/topics/[A-Za-z][\w.~+%-]{2,254}$")
+_NAME_RE = re.compile(r"^[^\W\d_][\w .'-]{0,79}$")  # letters (any script), spaces, . ' -
 _SUB_RE = re.compile(
     r"^projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/subscriptions/[A-Za-z][\w.~+%-]{2,254}$"
 )
@@ -77,7 +78,11 @@ class Settings(BaseSettings):
     extract_request_events: int = Field(40, ge=1, le=500)
     extract_max_requests_per_run: int = Field(200, ge=1, le=10_000)
     merge_duplicate_similarity: float = Field(0.92, gt=0, lt=1)
-    merge_review_similarity: float = Field(0.80, gt=0, lt=1)
+    merge_review_similarity: float = Field(0.72, gt=0, lt=1)
+    memory_min_confidence: float = Field(0.5, ge=0, le=1)  # weaker extractions are dropped
+    # Names the user goes by (comma separated), so Claude recognises the user in records.
+    # Sent to Claude with each extraction request; names only, never email addresses.
+    user_names: str = Field("", max_length=500)
     cold_path_auto: bool = False  # nightly extraction spends money: opt in explicitly
     cold_path_hour_utc: int = Field(10, ge=0, le=23)  # 10:00 UTC = 02:00/03:00 Pacific
     candidate_retention_days: int = Field(30, ge=1, le=365)
@@ -111,6 +116,21 @@ class Settings(BaseSettings):
         if not re.fullmatch(r"https://[A-Za-z0-9.-]{1,253}(:\d{1,5})?", v.rstrip("/")):
             raise ValueError("public_base_url must be https://<host> with no path")
         return v.rstrip("/")
+
+    @field_validator("user_names")
+    @classmethod
+    def _names(cls, v: str) -> str:
+        names = [" ".join(n.split()) for n in v.split(",") if n.strip()]
+        if len(names) > 8:
+            raise ValueError("at most 8 names")
+        for n in names:
+            if not _NAME_RE.fullmatch(n):
+                raise ValueError("names may contain only letters, spaces, . ' and -")
+        return ", ".join(names)
+
+    @property
+    def user_name_list(self) -> list[str]:
+        return [n for n in self.user_names.split(", ") if n]
 
     @field_validator("merge_review_similarity")
     @classmethod
