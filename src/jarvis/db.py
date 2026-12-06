@@ -11,11 +11,15 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Literal
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
+    Boolean,
+    CheckConstraint,
     Column,
     DateTime,
     Engine,
+    Float,
     Index,
     Integer,
     LargeBinary,
@@ -27,7 +31,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.engine import URL, Connection
 
 from jarvis.config import get_settings
@@ -48,11 +52,103 @@ raw_events = Table(
     Column("content_hash", LargeBinary(32), nullable=False),
     Column("ingested_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("published_at", DateTime(timezone=True)),
+    # cold path: set when memories were extracted (or the event was judged not worth it)
+    Column("extracted_at", DateTime(timezone=True)),
+    Column("extract_batch_id", BigInteger),  # in flight in this llm_batches row
+    Column("extract_attempts", Integer, nullable=False, server_default="0"),
     UniqueConstraint("source", "external_id", name="uq_raw_events_source_external"),
     Index(
         "ix_raw_events_unpublished", "source", "id", postgresql_where=text("published_at IS NULL")
     ),
     Index("ix_raw_events_occurred", "occurred_at"),
+    Index(
+        "ix_raw_events_unextracted",
+        "source",
+        "id",
+        postgresql_where=text("extracted_at IS NULL AND extract_batch_id IS NULL"),
+    ),
+)
+
+EMBED_DIM = 384  # BAAI/bge-small-en-v1.5
+MEMORY_TYPES = ("episodic", "semantic", "goal", "procedural")
+MEMORY_STATUSES = ("active", "pending", "superseded")
+CANDIDATE_STATES = ("new", "merged", "inserted", "review", "review_submitted", "discarded")
+TS = DateTime(timezone=True)
+
+# Memory text is user content (L4): it is never logged, only shown to the user via the CLI.
+memories = Table(
+    "memories",
+    metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("type", Text, nullable=False),
+    Column("text", Text, nullable=False),
+    Column("about", Text),
+    Column("attrs", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    Column("embedding", Vector(EMBED_DIM), nullable=False),
+    Column("confidence", Float, nullable=False),
+    # procedural memories (standing rules) start 'pending' until the user confirms them
+    Column("status", Text, nullable=False),
+    Column("source_event_ids", ARRAY(BigInteger), nullable=False, server_default=text("'{}'")),
+    Column("evidence_count", Integer, nullable=False, server_default="1"),
+    Column("first_seen_at", TS),
+    Column("last_confirmed_at", TS, nullable=False),  # drives decay
+    Column("superseded_by", BigInteger),
+    Column("user_edited", Boolean, nullable=False, server_default=text("false")),
+    Column("created_at", TS, nullable=False, server_default=func.now()),
+    Column("updated_at", TS, nullable=False, server_default=func.now()),
+    CheckConstraint(f"type IN {MEMORY_TYPES}", name="ck_memories_type"),
+    CheckConstraint(f"status IN {MEMORY_STATUSES}", name="ck_memories_status"),
+    CheckConstraint("confidence >= 0 AND confidence <= 1", name="ck_memories_confidence"),
+    Index("ix_memories_type_status", "type", "status"),
+    Index(
+        "ix_memories_embedding",
+        "embedding",
+        postgresql_using="hnsw",
+        postgresql_with={"m": 16, "ef_construction": 64},
+        postgresql_ops={"embedding": "vector_cosine_ops"},
+    ),
+)
+
+llm_batches = Table(
+    "llm_batches",
+    metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("provider_batch_id", Text, unique=True),
+    Column("kind", Text, nullable=False),  # extract | adjudicate
+    Column("status", Text, nullable=False),  # submitted | applied | canceled
+    Column("request_count", Integer, nullable=False),
+    Column("items", JSONB, nullable=False),  # custom_id -> [raw_event ids] / [candidate id]
+    Column("usage", JSONB),  # token totals; no content
+    Column("result_counts", JSONB),
+    Column("created_at", TS, nullable=False, server_default=func.now()),
+    Column("applied_at", TS),
+    CheckConstraint("kind IN ('extract', 'adjudicate')", name="ck_llm_batches_kind"),
+    CheckConstraint("status IN ('submitted', 'applied', 'canceled')", name="ck_llm_batches_status"),
+)
+
+# Staging area between extraction and merge. Purged after candidate_retention_days.
+memory_candidates = Table(
+    "memory_candidates",
+    metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("batch_id", BigInteger, nullable=False),
+    Column("type", Text, nullable=False),
+    Column("text", Text, nullable=False),
+    Column("about", Text),
+    Column("confidence", Float, nullable=False),
+    Column("event_date", TS),
+    Column("evidence_at", TS),  # latest occurred_at of the source events
+    Column("source_event_ids", ARRAY(BigInteger), nullable=False),
+    Column("from_user", Boolean, nullable=False, server_default=text("false")),
+    Column("embedding", Vector(EMBED_DIM), nullable=False),
+    Column("state", Text, nullable=False, server_default="new"),
+    Column("memory_id", BigInteger),
+    Column("review_batch_id", BigInteger),
+    Column("created_at", TS, nullable=False, server_default=func.now()),
+    Column("resolved_at", TS),
+    CheckConstraint(f"type IN {MEMORY_TYPES}", name="ck_candidates_type"),
+    CheckConstraint(f"state IN {CANDIDATE_STATES}", name="ck_candidates_state"),
+    Index("ix_candidates_open", "state", "id", postgresql_where=text("resolved_at IS NULL")),
 )
 
 sync_state = Table(

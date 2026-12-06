@@ -81,7 +81,13 @@ services:
     profiles: [app]
     command: ["jarvis", "scheduler"]
     secrets: [pg_app_password, rabbit_scheduler_password, google_oauth_client.json,
-              google_refresh_token, gcal_channel_hmac_key]
+              google_refresh_token, gcal_channel_hmac_key, anthropic_api_key]
+    environment:
+      JARVIS_SECRETS_DIR: /run/secrets
+      JARVIS_PG_HOST: postgres
+      JARVIS_RABBIT_HOST: rabbitmq
+      JARVIS_EMBED_CACHE_DIR: /app/models
+    volumes: ["models:/app/models"]  # embedding model, downloaded once
 
   ops:  # one-off admin commands: migrations, mq init, status
     <<: *app
@@ -89,7 +95,14 @@ services:
     restart: "no"
     command: ["jarvis", "status"]
     secrets: [pg_owner_password, pg_app_password, rabbit_admin_password, rabbit_webhook_password,
-              rabbit_scheduler_password, rabbit_worker_password, rabbit_agent_password]
+              rabbit_scheduler_password, rabbit_worker_password, rabbit_agent_password,
+              google_oauth_client.json, google_refresh_token, anthropic_api_key]
+    environment:
+      JARVIS_SECRETS_DIR: /run/secrets
+      JARVIS_PG_HOST: postgres
+      JARVIS_RABBIT_HOST: rabbitmq
+      JARVIS_EMBED_CACHE_DIR: /app/models
+    volumes: ["models:/app/models"]
 
   cloudflared:
     image: cloudflare/cloudflared:latest  # TODO pin to a version/digest before deploying
@@ -107,6 +120,7 @@ services:
 volumes:
   pgdata:
   rabbitdata:
+  models:
 
 secrets:
   # infra copies (owned by the postgres uid on EC2)
@@ -124,3 +138,4 @@ secrets:
   gcal_channel_hmac_key: {file: "${JARVIS_APP_SECRETS_DIR:-./secrets}/gcal_channel_hmac_key"}
   google_oauth_client.json: {file: "${JARVIS_APP_SECRETS_DIR:-./secrets}/google_oauth_client.json"}
   google_refresh_token: {file: "${JARVIS_APP_SECRETS_DIR:-./secrets}/google_refresh_token"}
+  anthropic_api_key: {file: "${JARVIS_APP_SECRETS_DIR:-./secrets}/anthropic_api_key"}

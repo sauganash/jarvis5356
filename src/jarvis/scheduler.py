@@ -61,6 +61,49 @@ async def publish_reconcile(publisher: Publisher) -> None:
     log.info("reconcile signals published")
 
 
+def cold_path_step() -> None:
+    """Apply finished LLM batches and merge candidates. Skipped until an API key exists."""
+    from jarvis.memory import llm, pipeline
+    from jarvis.secretstore import store
+
+    if not store().exists(llm.API_KEY_NAME):
+        log.info("cold path idle: no anthropic_api_key")
+        return
+    rep = pipeline.step(engine("app"), get_settings(), llm.client())
+    log.info(
+        "cold path step",
+        extra={
+            "applied": len(rep.applied_batches),
+            "running": rep.still_running,
+            "adjudication_submitted": rep.adjudication_batch is not None,
+            "purged": rep.purged_candidates,
+        },
+    )
+
+
+def cold_path_nightly() -> None:
+    """Extract memories from the day's new events. Off unless JARVIS_COLD_PATH_AUTO=true,
+    because it spends money; capped by JARVIS_EXTRACT_MAX_REQUESTS_PER_RUN."""
+    from jarvis.memory import llm, pipeline
+
+    s = get_settings()
+    if not s.cold_path_auto:
+        return
+    eng = engine("app")
+    plan = pipeline.plan_extraction(eng, s, max_requests=s.extract_max_requests_per_run)
+    batch_id = pipeline.submit_extraction(eng, s, llm.client(), plan)
+    log.info(
+        "nightly extraction",
+        extra={
+            "batch_id": batch_id,
+            "requests": plan.estimate.requests,
+            "events": plan.estimate.events,
+            "est_usd": round(plan.estimate.usd, 2),
+            "remaining_events": plan.remaining_events,
+        },
+    )
+
+
 async def run_scheduler() -> None:
     s = get_settings()
     publisher = Publisher("scheduler", EX_SIGNALS)
@@ -94,8 +137,35 @@ async def run_scheduler() -> None:
         max_instances=1,
         coalesce=True,
     )
+
+    def _guarded(fn):  # type: ignore[no-untyped-def]
+        async def _run() -> None:
+            try:
+                await asyncio.to_thread(fn)
+            except Exception as exc:  # noqa: BLE001 - keep the scheduler alive
+                log.error(f"{fn.__name__} failed", extra={"exc_type": type(exc).__name__})
+
+        return _run
+
+    sched.add_job(
+        _guarded(cold_path_step),
+        "interval",
+        minutes=15,
+        id="cold_path_step",
+        max_instances=1,
+        coalesce=True,
+    )
+    sched.add_job(
+        _guarded(cold_path_nightly),
+        "cron",
+        hour=s.cold_path_hour_utc,
+        minute=0,
+        id="cold_path_nightly",
+        max_instances=1,
+        coalesce=True,
+    )
     sched.start()
-    log.info("scheduler started")
+    log.info("scheduler started", extra={"cold_path_auto": s.cold_path_auto})
     try:
         await asyncio.Event().wait()
     finally:

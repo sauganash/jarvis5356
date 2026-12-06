@@ -79,6 +79,38 @@ Rehearse the EC2 layout locally: `docker compose --profile app --profile tunnel 
 **Done when:** send yourself an email / edit a calendar event → within seconds
 `uv run jarvis status` shows the new count, and logs show `gmail synced` / `gcal synced`.
 
+## 6. Long-term memory (milestone 3: cold path)
+Turns stored mail and calendar events into the four memory types (episodic, semantic, goal,
+procedural) with Claude Sonnet 5.5 through the Message Batches API (half price, results
+usually within an hour).
+```bash
+uv run jarvis secrets set anthropic_api_key   # hidden prompt; stored in secrets/
+uv run jarvis db upgrade                      # adds the memory tables
+uv run jarvis backfill gmail --days 180       # resumable; old mail never reaches the hot path
+uv run jarvis memory extract --dry-run        # events, requests, rough cost; sends nothing
+uv run jarvis memory extract                  # asks before submitting (billed)
+uv run jarvis memory run                      # after the batch ends: apply + merge
+uv run jarvis memory batches                  # status and real token usage per batch
+```
+The scheduler runs `memory run` every 15 minutes. Nightly extraction of new events only
+runs with `JARVIS_COLD_PATH_AUTO=true`, capped by `JARVIS_EXTRACT_MAX_REQUESTS_PER_RUN`.
+
+How memories are kept:
+- **Merge:** a candidate at least 0.92 similar to an existing memory reinforces it (more
+  evidence, fresher date). Between 0.80 and 0.92, Claude decides: duplicate, update (the
+  old version is kept as superseded) or distinct. Below that, it becomes a new memory.
+- **Decay:** retrieval ranks by similarity x `2^(-days since last confirmed / 180)`.
+- **Rules need you:** procedural memories (standing rules that may later trigger actions)
+  start as `pending`. Review them with `memory ls --status pending` and approve with
+  `memory confirm ID`.
+- **You stay in control:** `memory ls / show / search / edit / confirm / forget`. `forget`
+  deletes permanently, including older versions and staged copies.
+
+What leaves the machine: email and event text goes to Anthropic for extraction, after
+minimisation: sender addresses become name + domain, recipients a count, quoted replies are
+dropped, promotional mail is cut to a short excerpt, and bodies are capped. Embeddings are
+computed locally (bge-small, downloaded once into `./models`).
+
 ## Operations
 | Command | Purpose |
 |---|---|

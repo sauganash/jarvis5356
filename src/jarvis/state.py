@@ -53,8 +53,13 @@ def insert_raw_event(
     kind: str,
     occurred_at: datetime | None,
     payload: dict[str, Any],
+    published: bool = False,
 ) -> bool:
-    """Insert once; returns False if (source, external_id) was already ingested."""
+    """Insert once; returns False if (source, external_id) was already ingested.
+
+    ``published=True`` marks the row as already announced, so the outbox never publishes it
+    to the hot path (used by backfill: old mail must not trigger actions).
+    """
     stmt = (
         insert(raw_events)
         .values(
@@ -64,6 +69,7 @@ def insert_raw_event(
             occurred_at=occurred_at,
             payload=payload,
             content_hash=content_hash(payload),
+            published_at=utcnow() if published else None,
         )
         .on_conflict_do_nothing(constraint="uq_raw_events_source_external")
         .returning(raw_events.c.id)

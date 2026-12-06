@@ -9,3 +9,4 @@ infra/cloudflared/config.yml
 infra/cloudflared/config.local.yml
 *.json.bak
 .DS_Store
+models/

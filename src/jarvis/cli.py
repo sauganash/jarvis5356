@@ -23,6 +23,8 @@ mq_app = typer.Typer(no_args_is_help=True, help="RabbitMQ users and topology")
 watch_app = typer.Typer(no_args_is_help=True, help="Google push watches")
 sync_app = typer.Typer(no_args_is_help=True, help="Trigger syncs")
 failed_app = typer.Typer(no_args_is_help=True, help="Parked (failed) signals")
+backfill_app = typer.Typer(no_args_is_help=True, help="Import history for the cold path")
+memory_app = typer.Typer(no_args_is_help=True, help="Long-term memory (cold path)")
 for sub, name in [
     (secrets_app, "secrets"),
     (auth_app, "auth"),
@@ -31,6 +33,8 @@ for sub, name in [
     (watch_app, "watch"),
     (sync_app, "sync"),
     (failed_app, "failed"),
+    (backfill_app, "backfill"),
+    (memory_app, "memory"),
 ]:
     app.add_typer(sub, name=name)
 
@@ -77,6 +81,23 @@ def secrets_init() -> None:
             console.print(f"[yellow]todo[/yellow]  {name}  (see README: Google setup)")
 
 
+# Secrets a person must supply (cannot be generated). Allowlist: no arbitrary file names.
+SETTABLE = {"anthropic_api_key": "Anthropic API key (console.anthropic.com > API keys)"}
+OPTIONAL = ["anthropic_api_key"]  # only needed from milestone 3 (memory)
+
+
+@secrets_app.command("set")
+def secrets_set(name: Annotated[str, typer.Argument(help=", ".join(SETTABLE))]) -> None:
+    """Store a secret from a hidden prompt (never pass secrets as arguments or env vars)."""
+    if name not in SETTABLE:
+        raise typer.BadParameter(f"settable secrets: {', '.join(SETTABLE)}")
+    value = typer.prompt(SETTABLE[name], hide_input=True).strip()
+    if not value or len(value) > 4_096 or any(c.isspace() for c in value):
+        raise typer.BadParameter("empty, too long, or contains whitespace")
+    store().write(name, value, overwrite=True)
+    console.print(f"[green]stored[/green] {name}")
+
+
 @secrets_app.command("check")
 def secrets_check() -> None:
     """Verify every secret exists and has safe permissions (values are never printed)."""
@@ -94,6 +115,11 @@ def secrets_check() -> None:
         except SecretError as exc:
             ok = False
             console.print(f"[red]fail[/red]  {exc}")
+    for name in OPTIONAL:
+        if store().exists(name):
+            console.print(f"[green]ok[/green]    {name}")
+        else:
+            console.print(f"[yellow]todo[/yellow]  {name}  (jarvis secrets set {name})")
     raise typer.Exit(0 if ok else 1)
 
 
@@ -289,6 +315,15 @@ def status() -> None:
             .where(failed_signals.c.replayed_at.is_(None))
         ).scalar_one()
         console.print(f"parked signals: {n}")
+        from jarvis.memory import store as mstore
+
+        t = Table("memory type", "active", "pending", "superseded")
+        c = mstore.counts(conn)
+        for typ in ("episodic", "semantic", "goal", "procedural"):
+            t.add_row(
+                typ, *(str(c.get((typ, st), 0)) for st in ("active", "pending", "superseded"))
+            )
+        console.print(t)
 
 
 @failed_app.command("ls")
@@ -352,6 +387,300 @@ def failed_replay(signal_id: int) -> None:
             .values(replayed_at=utcnow())
         )
     console.print("[green]replayed[/green]")
+
+
+# --------------------------------------------------------------------------- backfill
+@backfill_app.command("gmail")
+def backfill_gmail_cmd(
+    days: Annotated[int, typer.Option(min=1, max=3_650)] = 180,
+    limit: Annotated[int, typer.Option(min=1, max=100_000, help="Max messages")] = 20_000,
+) -> None:
+    """Store mail from the last N days (resumable; old mail never reaches the hot path)."""
+    from jarvis.db import engine
+    from jarvis.google import gmail_service, load_credentials
+    from jarvis.google.backfill import backfill_gmail
+
+    s = get_settings()
+
+    def _progress(st) -> None:  # type: ignore[no-untyped-def]
+        console.print(
+            f"listed {st.listed}  already {st.already}  inserted {st.inserted}  "
+            f"skipped {st.skipped}",
+            end="\r",
+        )
+
+    st = backfill_gmail(
+        engine("app"),
+        gmail_service(load_credentials()),
+        days=days,
+        limit=limit,
+        max_body_chars=s.gmail_max_body_chars,
+        progress=_progress,
+    )
+    console.print(
+        f"\n[green]done[/green]: listed {st.listed}, inserted {st.inserted}, "
+        f"already stored {st.already}, skipped (spam/draft/trash) {st.skipped}, "
+        f"vanished {st.vanished}"
+    )
+
+
+# --------------------------------------------------------------------------- memory
+def _short(text: str, n: int = 110) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+@memory_app.command("extract")
+def memory_extract(
+    max_requests: Annotated[int | None, typer.Option(min=1, max=10_000)] = None,
+    dry_run: Annotated[bool, typer.Option(help="Only show the estimate")] = False,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip the cost confirmation")] = False,
+) -> None:
+    """Send unprocessed events to Claude (Message Batches) to extract memories."""
+    from jarvis.db import engine
+    from jarvis.memory import llm, pipeline
+
+    s = get_settings()
+    eng = engine("app")
+    plan = pipeline.plan_extraction(
+        eng, s, max_requests=max_requests or s.extract_max_requests_per_run
+    )
+    e = plan.estimate
+    console.print(
+        f"events {e.events} in {e.requests} request(s) to {s.llm_model} (batch, 50% off)\n"
+        f"estimated tokens: ~{e.input_tokens:,} in, ~{e.output_tokens:,} out "
+        f"-> roughly ${e.usd:.2f} (rough estimate; actual usage is recorded per batch)"
+    )
+    if plan.remaining_events:
+        console.print(
+            f"[yellow]{plan.remaining_events} more events wait for later runs "
+            f"(raise --max-requests to include them)[/yellow]"
+        )
+    if dry_run or not plan.chunks:
+        return
+    if not yes:
+        typer.confirm("Submit this batch? It is billed to your Anthropic account", abort=True)
+    batch_id = pipeline.submit_extraction(eng, s, llm.client(), plan)
+    console.print(
+        f"[green]submitted[/green] batch {batch_id}. Most finish within an hour; then run "
+        f"`jarvis memory run` (the scheduler also does this every 15 minutes)."
+    )
+
+
+@memory_app.command("run")
+def memory_run(
+    followups: Annotated[
+        bool, typer.Option(help="Submit adjudication batches for ambiguous merges")
+    ] = True,
+) -> None:
+    """Apply finished batches, merge candidates into memory, adjudicate ambiguous ones."""
+    from jarvis.db import engine
+    from jarvis.memory import llm, pipeline
+
+    rep = pipeline.step(engine("app"), get_settings(), llm.client(), submit_followups=followups)
+    m = rep.merge
+    console.print(
+        f"applied batches {rep.applied_batches or '-'}; still running {rep.still_running}\n"
+        f"merge: {m.inserted} new, {m.reinforced} reinforced, {m.review} need review"
+        if m
+        else ""
+    )
+    if rep.adjudication_batch:
+        console.print(f"submitted adjudication batch {rep.adjudication_batch}")
+
+
+@memory_app.command("batches")
+def memory_batches(limit: int = 10) -> None:
+    """Recent LLM batches with token usage (no content)."""
+    from sqlalchemy import select
+
+    from jarvis.db import engine, llm_batches
+
+    t = Table("id", "kind", "status", "requests", "created", "results", "tokens in/out (cached)")
+    with engine("app").connect() as conn:
+        for r in conn.execute(select(llm_batches).order_by(llm_batches.c.id.desc()).limit(limit)):
+            u = r.usage or {}
+            tok = (
+                f"{u.get('input_tokens', 0):,}/{u.get('output_tokens', 0):,} "
+                f"({u.get('cache_read_input_tokens', 0):,})"
+                if u
+                else ""
+            )
+            t.add_row(
+                str(r.id),
+                r.kind,
+                r.status,
+                str(r.request_count),
+                r.created_at.strftime("%Y-%m-%d %H:%M"),
+                ", ".join(f"{k}={v}" for k, v in (r.result_counts or {}).items()),
+                tok,
+            )
+    console.print(t)
+
+
+@memory_app.command("ls")
+def memory_ls(
+    type_: Annotated[
+        str | None, typer.Option("--type", help="episodic|semantic|goal|procedural")
+    ] = None,
+    status: Annotated[str, typer.Option(help="active|pending|superseded|all")] = "active",
+    limit: Annotated[int, typer.Option(min=1, max=1_000)] = 50,
+) -> None:
+    """List memories, strongest first (decay applied)."""
+    from sqlalchemy import select
+
+    from jarvis.db import MEMORY_STATUSES, MEMORY_TYPES, engine, memories, utcnow
+    from jarvis.memory.store import strength
+
+    if type_ is not None and type_ not in MEMORY_TYPES:
+        raise typer.BadParameter(f"type must be one of {', '.join(MEMORY_TYPES)}")
+    if status != "all" and status not in MEMORY_STATUSES:
+        raise typer.BadParameter("status must be active, pending, superseded or all")
+    s = get_settings()
+    stmt = select(memories)
+    if type_:
+        stmt = stmt.where(memories.c.type == type_)
+    if status != "all":
+        stmt = stmt.where(memories.c.status == status)
+    now = utcnow()
+    with engine("app").connect() as conn:
+        rows = list(conn.execute(stmt.order_by(memories.c.last_confirmed_at.desc()).limit(limit)))
+    rows.sort(
+        key=lambda r: strength(r.last_confirmed_at, now, s.memory_half_life_days) * r.confidence,
+        reverse=True,
+    )
+    t = Table("id", "type", "status", "conf", "strength", "last confirmed", "text")
+    for r in rows:
+        t.add_row(
+            str(r.id),
+            r.type,
+            r.status,
+            f"{r.confidence:.2f}",
+            f"{strength(r.last_confirmed_at, now, s.memory_half_life_days):.2f}",
+            r.last_confirmed_at.date().isoformat(),
+            _short(r.text),
+        )
+    console.print(t)
+
+
+@memory_app.command("show")
+def memory_show(memory_id: int) -> None:
+    """Show one memory and the records it came from (ids, dates, subjects)."""
+    from sqlalchemy import select
+
+    from jarvis.db import engine, raw_events
+    from jarvis.memory import store as mstore
+
+    with engine("app").connect() as conn:
+        r = mstore.get(conn, memory_id)
+        if r is None:
+            raise typer.BadParameter("no such memory")
+        console.print(f"[bold]#{r.id}[/bold] {r.type} / {r.status} / confidence {r.confidence:.2f}")
+        console.print(r.text)
+        console.print(
+            f"about: {r.about or '-'}   evidence: {r.evidence_count}   "
+            f"first seen {r.first_seen_at}   last confirmed {r.last_confirmed_at}"
+            + (f"   superseded by #{r.superseded_by}" if r.superseded_by else "")
+            + ("   (edited by you)" if r.user_edited else "")
+        )
+        src = conn.execute(
+            select(
+                raw_events.c.id, raw_events.c.source, raw_events.c.occurred_at, raw_events.c.payload
+            )
+            .where(raw_events.c.id.in_(list(r.source_event_ids) or [-1]))
+            .order_by(raw_events.c.occurred_at)
+        )
+        t = Table("event", "source", "date", "subject / title")
+        for e in src:
+            title = (
+                (e.payload.get("headers") or {}).get("subject") or e.payload.get("summary") or ""
+            )
+            t.add_row(
+                str(e.id),
+                e.source,
+                str(e.occurred_at.date() if e.occurred_at else ""),
+                _short(title, 80),
+            )
+        console.print(t)
+
+
+@memory_app.command("search")
+def memory_search(
+    query: str,
+    k: Annotated[int, typer.Option(min=1, max=100)] = 10,
+    pending: Annotated[bool, typer.Option(help="Include unconfirmed rules")] = False,
+) -> None:
+    """Semantic search ranked by similarity x decay strength (computed locally)."""
+    from jarvis.db import engine
+    from jarvis.memory import store as mstore
+    from jarvis.memory.embed import get_embedder
+
+    if not query.strip() or len(query) > 2_000:
+        raise typer.BadParameter("query must be 1-2000 characters")
+    s = get_settings()
+    q = get_embedder().query(query)
+    with engine("app").connect() as conn:
+        hits = mstore.search(
+            conn, q, half_life_days=s.memory_half_life_days, k=k, include_pending=pending
+        )
+    t = Table("id", "type", "score", "sim", "strength", "text")
+    for h in hits:
+        t.add_row(
+            str(h.id),
+            h.type,
+            f"{h.score:.3f}",
+            f"{h.similarity:.3f}",
+            f"{h.strength:.2f}",
+            _short(h.text),
+        )
+    console.print(t)
+
+
+@memory_app.command("edit")
+def memory_edit(memory_id: int, text: str) -> None:
+    """Replace a memory's text (marks it confirmed by you; merges never overwrite it)."""
+    from jarvis.db import engine
+    from jarvis.memory import store as mstore
+    from jarvis.memory.embed import get_embedder
+
+    text = " ".join(text.split())
+    if not 3 <= len(text) <= 600:
+        raise typer.BadParameter("text must be 3-600 characters")
+    emb = get_embedder().passages([text])[0]
+    with engine("app").begin() as conn:
+        if not mstore.edit(conn, memory_id, text, emb):
+            raise typer.BadParameter("no active or pending memory with that id")
+    console.print(f"[green]updated[/green] #{memory_id}")
+
+
+@memory_app.command("confirm")
+def memory_confirm(memory_id: int) -> None:
+    """Confirm a memory (pending rules become active)."""
+    from jarvis.db import engine
+    from jarvis.memory import store as mstore
+
+    with engine("app").begin() as conn:
+        if not mstore.confirm(conn, memory_id):
+            raise typer.BadParameter("no active or pending memory with that id")
+    console.print(f"[green]confirmed[/green] #{memory_id}")
+
+
+@memory_app.command("forget")
+def memory_forget(
+    memory_id: int,
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+) -> None:
+    """Permanently delete a memory, its older versions and staged copies."""
+    from jarvis.db import engine
+    from jarvis.memory import store as mstore
+
+    if not yes:
+        typer.confirm(f"Permanently delete memory #{memory_id}?", abort=True)
+    with engine("app").begin() as conn:
+        n = mstore.forget(conn, memory_id)
+    if n == 0:
+        raise typer.BadParameter("no such memory")
+    console.print(f"[green]deleted[/green] {n} memor{'y' if n == 1 else 'ies'}")
 
 
 if __name__ == "__main__":

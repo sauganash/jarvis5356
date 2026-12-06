@@ -15,7 +15,7 @@ INFRA=(pg_superuser_password pg_owner_password pg_app_password rabbitmq_admin.co
        cloudflared_credentials.json)
 APP=(pg_owner_password pg_app_password rabbit_admin_password rabbit_webhook_password
      rabbit_scheduler_password rabbit_worker_password rabbit_agent_password
-     gcal_channel_hmac_key google_oauth_client.json google_refresh_token)
+     gcal_channel_hmac_key google_oauth_client.json google_refresh_token anthropic_api_key)
 
 mountpoint -q "$BASE" || mount -t tmpfs -o size=4m,mode=0711 tmpfs "$BASE"
 install -d -m 0700 -o "$INFRA_UID" -g "$INFRA_UID" "$BASE/infra"

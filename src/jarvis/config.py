@@ -65,6 +65,23 @@ class Settings(BaseSettings):
     consumer_max_attempts: int = Field(5, ge=1, le=20)
     reconcile_minutes: int = Field(60, ge=5, le=1_440)
 
+    # --- Memory / cold path (milestone 3) -----------------------------------
+    llm_model: str = Field("claude-sonnet-5-5", pattern=r"^claude-[a-z0-9-]{3,60}$")
+    memory_lookback_days: int = Field(180, ge=1, le=3_650)
+    memory_half_life_days: float = Field(180.0, gt=0, le=3_650)
+    embed_model: str = Field("BAAI/bge-small-en-v1.5", max_length=200)
+    embed_cache_dir: Path = Path("./models")
+    extract_body_chars: int = Field(4_000, ge=200, le=50_000)
+    extract_light_body_chars: int = Field(600, ge=0, le=10_000)  # promotions/social/forums
+    extract_request_chars: int = Field(40_000, ge=2_000, le=400_000)
+    extract_request_events: int = Field(40, ge=1, le=500)
+    extract_max_requests_per_run: int = Field(200, ge=1, le=10_000)
+    merge_duplicate_similarity: float = Field(0.92, gt=0, lt=1)
+    merge_review_similarity: float = Field(0.80, gt=0, lt=1)
+    cold_path_auto: bool = False  # nightly extraction spends money: opt in explicitly
+    cold_path_hour_utc: int = Field(10, ge=0, le=23)  # 10:00 UTC = 02:00/03:00 Pacific
+    candidate_retention_days: int = Field(30, ge=1, le=365)
+
     @field_validator("google_account", "pubsub_push_sa_email")
     @classmethod
     def _email(cls, v: str | None) -> str | None:
@@ -94,6 +111,14 @@ class Settings(BaseSettings):
         if not re.fullmatch(r"https://[A-Za-z0-9.-]{1,253}(:\d{1,5})?", v.rstrip("/")):
             raise ValueError("public_base_url must be https://<host> with no path")
         return v.rstrip("/")
+
+    @field_validator("merge_review_similarity")
+    @classmethod
+    def _review_below_dup(cls, v: float, info) -> float:  # type: ignore[no-untyped-def]
+        dup = info.data.get("merge_duplicate_similarity")
+        if dup is not None and v >= dup:
+            raise ValueError("merge_review_similarity must be below merge_duplicate_similarity")
+        return v
 
     def need(self, name: str) -> str:
         """Return a required optional setting or fail with a clear message."""
