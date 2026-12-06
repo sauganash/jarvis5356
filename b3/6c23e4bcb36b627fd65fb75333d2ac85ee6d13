@@ -1,0 +1,107 @@
+.gitignore
+  s_5841141f90cc81::t_99a5c2bfbe3515 1-11
+.env.example
+  s_5841141f90cc81::t_744e0697780368 1-20
+.python-version
+  s_5841141f90cc81::t_14bfde48e8ffbc 1
+Dockerfile
+  s_5841141f90cc81::t_747d9ba4c4acc8 1-20
+README.md
+  s_5841141f90cc81::t_696d0b3373b20e 1-108
+deploy/aws/README.md
+  s_5841141f90cc81::t_5bf75efaaddccc 1-47
+deploy/aws/fetch-secrets.sh
+  s_5841141f90cc81::t_8018cd6602210a 1-35
+deploy/aws/jarvis.service
+  s_5841141f90cc81::t_5d65fd04f07826 1-19
+docker-compose.yml
+  s_5841141f90cc81::t_6076fb03c275e6 1-126
+infra/cloudflared/config.example.yml
+  s_5841141f90cc81::t_df03419f67be53 1-12
+infra/cloudflared/config.local.example.yml
+  s_5841141f90cc81::t_dbdcb27e0aebda 1-12
+infra/postgres/init/01-roles.sh
+  s_5841141f90cc81::t_dd4277cd438f17 1-34
+infra/rabbitmq/rabbitmq.conf
+  s_5841141f90cc81::t_03511709b2145c 1-12
+pyproject.toml
+  s_5841141f90cc81::t_1d5b89d44c84ec 1-57
+src/jarvis/__init__.py
+  s_5841141f90cc81::t_79ff09cfacf119 1
+src/jarvis/cli.py
+  s_5841141f90cc81::t_d90079621ff5dd 1-358
+src/jarvis/config.py
+  s_5841141f90cc81::t_a10f568e2decc3 1-108
+src/jarvis/db.py
+  s_5841141f90cc81::t_eff815de5e9d59 1-134
+src/jarvis/google/__init__.py
+  s_5841141f90cc81::t_82cc9eb3f03327 1-52
+src/jarvis/google/gcal.py
+  s_5841141f90cc81::t_ec58e5ae037d54 1-113
+src/jarvis/google/gmail.py
+  s_5841141f90cc81::t_236cbd304c986a 1-213
+src/jarvis/google/watch.py
+  s_5841141f90cc81::t_0e907fe1b464b3 1-123
+src/jarvis/logs.py
+  s_5841141f90cc81::t_58b261e9c8791e 1-69
+src/jarvis/migrations/env.py
+  s_5841141f90cc81::t_b69d8ef79b7953 1-15
+src/jarvis/migrations/versions/0001_ingestion.py
+  s_5841141f90cc81::t_c9f083bdf80cca 1-90
+src/jarvis/mq/__init__.py
+  s_5841141f90cc81::t_700d8ff0354442 1-67
+src/jarvis/mq/bootstrap.py
+  s_5841141f90cc81::t_46b96e5a3fa96e 1-70
+src/jarvis/mq/consumer.py
+  s_5841141f90cc81::t_585d2cf551d09e 1-148
+src/jarvis/mq/publisher.py
+  s_5841141f90cc81::t_9336fe75cfe89b 1-51
+src/jarvis/scheduler.py
+  s_5841141f90cc81::t_10dc4194152a24 1-109
+src/jarvis/secretstore.py
+  s_5841141f90cc81::t_cca968ba80509c 1-82
+src/jarvis/signals.py
+  s_5841141f90cc81::t_c65a5519093a73 1-63
+src/jarvis/state.py
+  s_5841141f90cc81::t_9bb7761ca42199 1-133
+src/jarvis/webhook/__init__.py
+  s_5841141f90cc81::t_afa3a8afdbcd28 1
+src/jarvis/webhook/app.py
+  s_5841141f90cc81::t_fcbb3d4cd71220 1-197
+src/jarvis/webhook/verify.py
+  s_5841141f90cc81::t_6c0b5d753c7a18 1-66
+src/jarvis/workers.py
+  s_5841141f90cc81::t_c54acb9dbb539c 1-105
+tests/conftest.py
+  s_5841141f90cc81::t_6164e9b4ab8083 1-17
+tests/test_consumer.py
+  s_5841141f90cc81::t_acf9322ed7f816 1-94
+tests/test_parsing.py
+  s_5841141f90cc81::t_1b060d3eb712be 1-104
+tests/test_secretstore.py
+  s_5841141f90cc81::t_e394075f8c8861 1-57
+tests/test_webhook.py
+  s_5841141f90cc81::t_e6a90bb4341bef 1-173
+uv.lock
+  s_5841141f90cc81::t_3abb0e6ed0dd45 1-1428
+.dockerignore
+  s_5841141f90cc81::t_66a165f8fa4ca0 1-11
+src/jarvis/migrations/script.py.mako
+  s_5841141f90cc81::t_021b4a6cfe0ffd 1-23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "b36c23e4bcb36b627fd65fb75333d2ac85ee6d13",
+  "prompts": {},
+  "sessions": {
+    "s_5841141f90cc81": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6a18df47-cb08-45a3-9a15-d6cbf19ebce8",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Tao Zou <tao.zou@zoom.us>"
+    }
+  }
+}
