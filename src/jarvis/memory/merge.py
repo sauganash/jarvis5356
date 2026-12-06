@@ -10,6 +10,7 @@ Candidates are processed oldest evidence first, so later evidence lands on top.
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -112,9 +113,44 @@ def merge_new_candidates(eng: Engine, *, duplicate: float, review: float) -> Mer
     return stats
 
 
-def apply_adjudication(conn: Connection, cand: Any, decision: Adjudication | None) -> str:
-    """Apply Claude's decision for one candidate. ``None`` (unusable answer) -> keep both,
-    which loses nothing; a later duplicate pass or the user can tidy up."""
+def _recheck(
+    conn: Connection, cand: Any, seen: Collection[int], *, duplicate: float, review: float
+) -> str | None:
+    """Before storing a candidate as distinct, compare it with live memories Claude did not
+    see: siblings reviewed in the same batch may have been stored, or have replaced the
+    target, since the request was built. Returns the outcome if it was handled here."""
+    nb = store.nearest(conn, list(cand.embedding), cand.type, k=1)
+    if not nb or nb[0].id in seen:
+        return None
+    top = nb[0]
+    r = route(top.similarity, duplicate=duplicate, review=review)
+    if r == "duplicate":
+        store.reinforce(
+            conn,
+            top.id,
+            confidence=cand.confidence,
+            source_event_ids=list(cand.source_event_ids),
+            evidence_at=cand.evidence_at,
+        )
+        _resolve(conn, cand.id, "merged", top.id)
+        return "duplicate"
+    if r == "review":
+        _resolve(conn, cand.id, "review", None)  # next round shows Claude the new neighbour
+        return "requeued"
+    return None
+
+
+def apply_adjudication(
+    conn: Connection,
+    cand: Any,
+    decision: Adjudication | None,
+    *,
+    seen: Collection[int],
+    duplicate: float,
+    review: float,
+) -> str:
+    """Apply Claude's decision for one candidate. ``seen`` holds the memory ids Claude was
+    shown. ``None`` (unusable answer) -> keep both, which loses nothing."""
     advisory_xact_lock(conn, LOCK)
     target = (
         store.get(conn, decision.target_memory_id)
@@ -159,5 +195,8 @@ def apply_adjudication(conn: Connection, cand: Any, decision: Adjudication | Non
         _resolve(conn, cand.id, "inserted", new_id)
         return "update"
 
+    handled = _recheck(conn, cand, seen, duplicate=duplicate, review=review)
+    if handled:
+        return handled
     _resolve(conn, cand.id, "inserted", _insert_from(conn, cand))
     return "distinct"

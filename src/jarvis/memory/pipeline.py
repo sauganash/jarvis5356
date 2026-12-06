@@ -131,10 +131,17 @@ def submit_adjudication(eng: Engine, s: Settings, client: Any) -> int | None:
         for c in cands:
             neighbors = store.nearest(conn, list(c.embedding), c.type, k=5)
             if not neighbors:  # the memories it resembled were forgotten meanwhile
-                merge.apply_adjudication(conn, c, None)
+                merge.apply_adjudication(
+                    conn,
+                    c,
+                    None,
+                    seen=(),
+                    duplicate=s.merge_duplicate_similarity,
+                    review=s.merge_review_similarity,
+                )
                 continue
             cid = f"a-{c.id}"
-            items[cid] = [c.id]
+            items[cid] = [c.id, *(n.id for n in neighbors)]  # candidate, then what Claude sees
             requests.append(llm.adjudicate_request(cid, c, neighbors, model=s.llm_model))
         if not requests:
             return None
@@ -289,8 +296,9 @@ def _apply_extract(eng: Engine, row: Any, results: list[Any], min_confidence: fl
     )
 
 
-def _apply_adjudicate(eng: Engine, row: Any, results: list[Any]) -> None:
+def _apply_adjudicate(eng: Engine, s: Settings, row: Any, results: list[Any]) -> None:
     items: dict[str, list[int]] = row.items
+    seen = {v[0]: set(v[1:]) for v in items.values()}
     usage: dict[str, int] = {}
     outcome: Counter[str] = Counter()
     decisions: dict[int, llm.Adjudication | None] = {v[0]: None for v in items.values()}
@@ -322,9 +330,22 @@ def _apply_adjudicate(eng: Engine, row: Any, results: list[Any]) -> None:
                 )
             )
         }
-        for cid, decision in decisions.items():
-            if cid in cands:
-                outcome[merge.apply_adjudication(conn, cands[cid], decision)] += 1
+        # oldest evidence first, as in the first merge pass, so newer evidence lands on top
+        order = sorted(
+            (c for c in cands.values()),
+            key=lambda c: (c.evidence_at is not None, c.evidence_at or utcnow(), c.id),
+        )
+        for c in order:
+            outcome[
+                merge.apply_adjudication(
+                    conn,
+                    c,
+                    decisions[c.id],
+                    seen=seen.get(c.id, set()),
+                    duplicate=s.merge_duplicate_similarity,
+                    review=s.merge_review_similarity,
+                )
+            ] += 1
         conn.execute(
             update(llm_batches)
             .where(llm_batches.c.id == row.id)
@@ -333,7 +354,7 @@ def _apply_adjudicate(eng: Engine, row: Any, results: list[Any]) -> None:
     log.info("adjudication batch applied", extra={"batch_id": row.id, **usage})
 
 
-def poll_batches(eng: Engine, client: Any, min_confidence: float) -> tuple[list[int], int]:
+def poll_batches(eng: Engine, client: Any, s: Settings) -> tuple[list[int], int]:
     with eng.connect() as conn:
         open_rows = list(
             conn.execute(
@@ -354,9 +375,9 @@ def poll_batches(eng: Engine, client: Any, min_confidence: float) -> tuple[list[
             continue
         results = list(client.messages.batches.results(row.provider_batch_id))
         if row.kind == "extract":
-            _apply_extract(eng, row, results, min_confidence)
+            _apply_extract(eng, row, results, s.memory_min_confidence)
         else:
-            _apply_adjudicate(eng, row, results)
+            _apply_adjudicate(eng, s, row, results)
         applied.append(row.id)
     return applied, running
 
@@ -375,7 +396,7 @@ def purge_candidates(eng: Engine, s: Settings) -> int:
 def step(eng: Engine, s: Settings, client: Any, *, submit_followups: bool = True) -> StepReport:
     """Poll and apply finished batches, merge new candidates, send ambiguous ones to Claude."""
     rep = StepReport()
-    rep.applied_batches, rep.still_running = poll_batches(eng, client, s.memory_min_confidence)
+    rep.applied_batches, rep.still_running = poll_batches(eng, client, s)
     rep.merge = merge.merge_new_candidates(
         eng, duplicate=s.merge_duplicate_similarity, review=s.merge_review_similarity
     )

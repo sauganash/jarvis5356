@@ -263,3 +263,56 @@ def test_stage_memories_drops_uncited_and_weak():
     kept = pipeline.stage_memories(parsed, {1, 2}, 0.5, outcome)
     assert [(c, m.confidence) for c, m in kept] == [([1], 0.9)]
     assert outcome == {"dropped_low_confidence": 1, "dropped_uncited": 1}
+
+
+# ------------------------------------------------------------------ adjudication re-check
+@pytest.fixture
+def fake_store(monkeypatch):
+    calls: list[tuple] = []
+    state = {"nearest": []}
+    monkeypatch.setattr(merge, "advisory_xact_lock", lambda conn, key: None)
+    monkeypatch.setattr(store, "nearest", lambda conn, emb, t, k=5: state["nearest"])
+    monkeypatch.setattr(store, "get", lambda conn, mid: None)
+    monkeypatch.setattr(
+        store, "reinforce", lambda conn, mid, **kw: calls.append(("reinforce", mid))
+    )
+    monkeypatch.setattr(merge, "_resolve", lambda conn, cid, st, mid: calls.append((st, mid)))
+    monkeypatch.setattr(merge, "_insert_from", lambda conn, c, text=None: 999)
+    return state, calls
+
+
+_CAND = SimpleNamespace(
+    id=1,
+    type="semantic",
+    text="x",
+    embedding=[0.0],
+    confidence=0.8,
+    source_event_ids=[5],
+    evidence_at=None,
+)
+_DISTINCT = llm.Adjudication(decision="distinct", target_memory_id=None, merged_text=None)
+
+
+def _apply(decision, seen):
+    return merge.apply_adjudication(None, _CAND, decision, seen=seen, duplicate=0.92, review=0.72)
+
+
+def test_distinct_merges_into_sibling_stored_meanwhile(fake_store):
+    state, calls = fake_store
+    state["nearest"] = [SimpleNamespace(id=50, similarity=0.99)]  # not shown to Claude
+    assert _apply(_DISTINCT, seen={10, 11}) == "duplicate"
+    assert calls == [("reinforce", 50), ("merged", 50)]
+
+
+def test_distinct_requeued_when_new_neighbour_is_ambiguous(fake_store):
+    state, calls = fake_store
+    state["nearest"] = [SimpleNamespace(id=50, similarity=0.85)]
+    assert _apply(None, seen={10}) == "requeued"
+    assert calls == [("review", None)]
+
+
+def test_distinct_kept_when_claude_saw_the_neighbour(fake_store):
+    state, calls = fake_store
+    state["nearest"] = [SimpleNamespace(id=10, similarity=0.85)]
+    assert _apply(_DISTINCT, seen={10}) == "distinct"
+    assert calls == [("inserted", 999)]
