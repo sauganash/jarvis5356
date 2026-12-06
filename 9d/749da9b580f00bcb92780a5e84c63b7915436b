@@ -1,0 +1,76 @@
+src/jarvis/migrations/versions/0002_memory.py
+  s_5841141f90cc81::t_1281a49bd39126 1-45,47-66,68-140
+  s_5841141f90cc81::t_e50f6b99cfb9a3 46,67
+src/jarvis/state.py
+  s_5841141f90cc81::t_0a1b7d051ae3e2 56,58-62,72
+src/jarvis/memory/pipeline.py
+  s_5841141f90cc81::t_fd3bcf321049be 1-13,15-84,86-228,230-306,308-361
+  s_5841141f90cc81::t_e50f6b99cfb9a3 85,307
+  s_5841141f90cc81::t_1e0f3bfd881050 14,229
+src/jarvis/google/backfill.py
+  s_5841141f90cc81::t_8f751a54911531 1-140
+src/jarvis/memory/__init__.py
+  s_5841141f90cc81::t_0ed255f0577442 1-5
+.env.example
+  s_5841141f90cc81::t_d0cae056870e47 21-29
+src/jarvis/memory/embed.py
+  s_5841141f90cc81::t_0ed255f0577442 1-54
+README.md
+  s_5841141f90cc81::t_c3b3929449f35b 82-113
+pyproject.toml
+  s_5841141f90cc81::t_3db81a4ac88930 9,13,18
+src/jarvis/cli.py
+  s_5841141f90cc81::t_e50f6b99cfb9a3 26-27,36-37,84-100,118-122,318-326,392-683
+  s_5841141f90cc81::t_c475896516525b 684-685
+Dockerfile
+  s_5841141f90cc81::t_d0cae056870e47 18
+src/jarvis/config.py
+  s_5841141f90cc81::t_29de23e87d9e57 68-84,115-121
+  s_5841141f90cc81::t_f66ded364e03e2 122
+src/jarvis/memory/store.py
+  s_5841141f90cc81::t_e50f6b99cfb9a3 56,117
+  s_5841141f90cc81::t_f758713e8270a1 1-8,10-38,45-55,58-116,118-222,224-261
+  s_5841141f90cc81::t_f2f6c325598cd8 9,39-44,57,223
+tests/test_memory.py
+  s_5841141f90cc81::t_6ad22589046187 1-99,104-106,111-116,119-148,152-227
+  s_5841141f90cc81::t_df9c84832372a8 100-103,107-110,117-118,149-151
+src/jarvis/scheduler.py
+  s_5841141f90cc81::t_4879f96d887281 64-106,140-166,168
+.gitignore
+  s_5841141f90cc81::t_0ed255f0577442 12
+deploy/aws/fetch-secrets.sh
+  s_5841141f90cc81::t_d0cae056870e47 18
+src/jarvis/db.py
+  s_5841141f90cc81::t_05376240b5ccdd 14,17-18,22,34,55-58,64-125,127-151
+  s_5841141f90cc81::t_e50f6b99cfb9a3 126
+src/jarvis/memory/llm.py
+  s_5841141f90cc81::t_9381dcebb2d297 1-94,98-206,208-214,218-272
+  s_5841141f90cc81::t_e50f6b99cfb9a3 95-97,207,215-217
+src/jarvis/memory/merge.py
+  s_5841141f90cc81::t_558818c142ff81 1-82,86-118,124-163
+  s_5841141f90cc81::t_e50f6b99cfb9a3 83-85,119-123
+docker-compose.yml
+  s_5841141f90cc81::t_d0cae056870e47 84-90,98-105,123,141
+src/jarvis/memory/extract.py
+  s_5841141f90cc81::t_df9c84832372a8 135
+  s_5841141f90cc81::t_1093cf52f0de13 1-93,97-121,123-134,139-177,182-242
+  s_5841141f90cc81::t_e50f6b99cfb9a3 94-96,122,136-138,178-181
+uv.lock
+  s_5841141f90cc81::t_d8feb6f1c8bec0 4-7,67-85,308-316,335-381,475-490,504-516,578-623,649,653,658,680,684,689,707-762,839-887,971-1000,1010-1034,1065-1107,1234-1261,1529-1537,1583-1630,1830-1838
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "9d749da9b580f00bcb92780a5e84c63b7915436b",
+  "prompts": {},
+  "sessions": {
+    "s_5841141f90cc81": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6a18df47-cb08-45a3-9a15-d6cbf19ebce8",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Tao Zou <tao.zou@zoom.us>"
+    }
+  }
+}
