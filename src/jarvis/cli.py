@@ -394,11 +394,12 @@ def failed_replay(signal_id: int) -> None:
 def backfill_gmail_cmd(
     days: Annotated[int, typer.Option(min=1, max=3_650)] = 180,
     limit: Annotated[int, typer.Option(min=1, max=100_000, help="Max messages")] = 20_000,
+    rate: Annotated[float, typer.Option(min=0.5, max=40, help="Messages per second")] = 5.0,
 ) -> None:
     """Store mail from the last N days (resumable; old mail never reaches the hot path)."""
     from jarvis.db import engine
     from jarvis.google import gmail_service, load_credentials
-    from jarvis.google.backfill import backfill_gmail
+    from jarvis.google.backfill import BackfillPaused, backfill_gmail
 
     s = get_settings()
 
@@ -409,14 +410,24 @@ def backfill_gmail_cmd(
             end="\r",
         )
 
-    st = backfill_gmail(
-        engine("app"),
-        gmail_service(load_credentials()),
-        days=days,
-        limit=limit,
-        max_body_chars=s.gmail_max_body_chars,
-        progress=_progress,
-    )
+    try:
+        st = backfill_gmail(
+            engine("app"),
+            gmail_service(load_credentials()),
+            days=days,
+            limit=limit,
+            max_body_chars=s.gmail_max_body_chars,
+            per_second=rate,
+            progress=_progress,
+        )
+    except BackfillPaused as exc:
+        st = getattr(exc, "stats", None)
+        done = f"inserted {st.inserted} this run. " if st else ""
+        console.print(
+            f"\n[yellow]Gmail is rate-limiting this account.[/yellow] {done}Progress is saved: "
+            f"wait a few minutes, then run the same command (try --rate {max(rate / 2, 0.5):g})."
+        )
+        raise typer.Exit(2) from None
     console.print(
         f"\n[green]done[/green]: listed {st.listed}, inserted {st.inserted}, "
         f"already stored {st.already}, skipped (spam/draft/trash) {st.skipped}, "

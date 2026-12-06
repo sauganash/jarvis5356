@@ -102,3 +102,78 @@ def test_watch_failure_log_masks_email(caplog):
     assert rec.http_status == 400
     assert "someone@example.com" not in rec.google_reason
     assert "<email>" in rec.google_reason
+
+
+def _http_error(status, reason):
+    import json
+    from types import SimpleNamespace
+
+    from googleapiclient.errors import HttpError
+
+    body = json.dumps(
+        {"error": {"code": status, "message": "x", "errors": [{"reason": reason}]}}
+    ).encode()
+    return HttpError(SimpleNamespace(status=status, reason="x"), body)
+
+
+def test_backfill_rate_limit_detection():
+    from jarvis.google.backfill import is_rate_limited
+
+    assert is_rate_limited(_http_error(403, "rateLimitExceeded"))
+    assert is_rate_limited(_http_error(403, "userRateLimitExceeded"))
+    assert is_rate_limited(_http_error(429, "anything"))
+    assert not is_rate_limited(_http_error(403, "insufficientPermissions"))
+    assert not is_rate_limited(_http_error(404, "notFound"))
+
+
+def test_backfill_execute_backs_off_then_pauses():
+    import pytest
+
+    from jarvis.google import backfill
+
+    class Req:
+        def __init__(self, fails):
+            self.fails = fails
+
+        def execute(self, num_retries):
+            if self.fails:
+                self.fails -= 1
+                raise _http_error(403, "rateLimitExceeded")
+            return {"ok": True}
+
+    waits: list[float] = []
+    assert backfill.execute(Req(2), sleep=waits.append) == {"ok": True}
+    assert waits == [30, 60]
+    waits.clear()
+    with pytest.raises(backfill.BackfillPaused):
+        backfill.execute(Req(99), sleep=waits.append)
+    assert waits == list(backfill.RATE_LIMIT_WAITS)
+    with pytest.raises(Exception, match="insufficient|403"):
+        backfill.execute(
+            type(
+                "R",
+                (),
+                {
+                    "execute": lambda s, num_retries: (_ for _ in ()).throw(
+                        _http_error(403, "insufficientPermissions")
+                    )
+                },
+            )(),
+            sleep=waits.append,
+        )
+
+
+def test_pacer_spaces_calls():
+    from jarvis.google.backfill import Pacer
+
+    t = [0.0]
+    slept: list[float] = []
+
+    def sleep(d):
+        slept.append(d)
+        t[0] += d
+
+    p = Pacer(5.0, clock=lambda: t[0], sleep=sleep)
+    for _ in range(3):
+        p.wait()
+    assert slept == [0.2, 0.2]
